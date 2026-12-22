@@ -8,7 +8,7 @@ const AREAS=[
   {id:'vendas',nome:'Vendas',itens:[['negocios','Negócios','funil'],['orcamentos','Orçamentos','documento'],['contatos','Contatos','pessoas'],['history','Empresas','predio'],['produtos','Produtos','caixa']]},
   {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario'],['agenda','Fila de contato','telefone','nav-today-count']]},
   {id:'prospeccao',nome:'Prospecção',itens:[['','Analisar empresa','lupa'],['lote','Análise em lote','camadas'],['import','Importar planilha','entrada'],['sheet','Planilha','tabela'],['pipeline','Estágios','colunas']]},
-  {id:'analises',nome:'Análises',itens:[['relatorios','Relatórios de vendas','grafico'],['dashboard','Indicadores','alvo']]},
+  {id:'analises',nome:'Análises',itens:[['relatorios','Relatórios','grafico'],['dashboard','Indicadores','alvo']]},
 ];
 const ICONES={
   documento:'<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
