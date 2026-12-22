@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from middleware.auth import get_current_user
 from models.database import (
-    Activity, Deal, DealEvent, Lead, Member, Pipeline, Stage, get_db, utcnow,
+    Activity, Contact, Deal, DealEvent, Lead, Member, Org, Pipeline, Stage, get_db, utcnow,
 )
 from models.schemas import ActivityOut
+from services.atividades import ano_razoavel
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -23,8 +24,15 @@ LIMITE_DO_QUADRO = 500
 
 
 # ── Entrada ──────────────────────────────────────────────────────────────────
+def sem_nulo(valor: str) -> str:
+    """O Postgres não guarda o caractere nulo e derrubaria a requisição."""
+    if "\0" in valor:
+        raise ValueError("contém um caractere inválido")
+    return valor
+
+
 def _texto(valor: str) -> str:
-    valor = " ".join(valor.split())
+    valor = " ".join(sem_nulo(valor).split())
     if not valor:
         raise ValueError("não pode ficar em branco")
     return valor
@@ -32,6 +40,7 @@ def _texto(valor: str) -> str:
 
 Titulo = Annotated[str, Field(max_length=200), AfterValidator(_texto)]
 Nome = Annotated[str, Field(max_length=120), AfterValidator(_texto)]
+Motivo = Annotated[str, Field(max_length=300), AfterValidator(sem_nulo)]
 Centavos = Annotated[int, Field(ge=0, le=VALOR_MAXIMO)]
 
 
@@ -56,12 +65,14 @@ class DealCreate(BaseModel):
     value_cents: Centavos = 0
     stage_id: Optional[int] = None
     lead_id: Optional[int] = None
+    contact_id: Optional[int] = None
     allow_duplicate: bool = False
 
 
 class DealUpdate(BaseModel):
     title: Optional[Titulo] = None
     value_cents: Optional[Centavos] = None
+    contact_id: Optional[int] = None
 
 
 class DealMove(BaseModel):
@@ -71,20 +82,20 @@ class DealMove(BaseModel):
 
 class DealClose(BaseModel):
     status: Literal["won", "lost", "open"]
-    reason: Optional[str] = Field(None, max_length=300)
+    reason: Optional[Motivo] = None
 
 
 class DealBulk(BaseModel):
     ids: List[int] = Field(min_length=1, max_length=LIMITE_DO_QUADRO)
     action: Literal["move", "won", "lost", "open", "delete"]
     to_stage_id: Optional[int] = None
-    reason: Optional[str] = Field(None, max_length=300)
+    reason: Optional[Motivo] = None
 
 
 class DealActivity(BaseModel):
     type: Literal["note", "task", "call", "email", "meeting"]
-    notes: str = Field("", max_length=5000)
-    due_at: Optional[AwareDatetime] = None
+    notes: Annotated[str, Field(max_length=5000), AfterValidator(sem_nulo)] = ""
+    due_at: Optional[Annotated[AwareDatetime, AfterValidator(ano_razoavel)]] = None
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
@@ -120,6 +131,15 @@ def _negocio(db: Session, membro: Member, deal_id: int, editar: bool = False) ->
     return negocio
 
 
+def negocio_para_editar(db: Session, user_id: str, deal_id: int) -> Deal:
+    return _negocio(db, membro_do_usuario(db, user_id), deal_id, editar=True)
+
+
+def travar_organizacao(db: Session, membro: Member) -> None:
+    """Enfileira criações e exclusões que dependem de contar o que já existe."""
+    db.query(Org.id).filter(Org.id == membro.org_id).with_for_update().one()
+
+
 def _funil(db: Session, membro: Member, pipeline_id: int, editar: bool = False) -> Pipeline:
     consulta = db.query(Pipeline).filter(
         Pipeline.id == pipeline_id, Pipeline.org_id == membro.org_id)
@@ -135,11 +155,20 @@ def _funil(db: Session, membro: Member, pipeline_id: int, editar: bool = False) 
 def _etapa(db: Session, membro: Member, stage_id: Optional[int]) -> Stage:
     etapa = (
         db.query(Stage).join(Pipeline, Pipeline.id == Stage.pipeline_id)
-        .filter(Stage.id == stage_id, Pipeline.org_id == membro.org_id).first()
+        .filter(Stage.id == stage_id, Pipeline.org_id == membro.org_id)
+        # Segura a etapa: ninguém a remove antes de o negócio ser gravado nela.
+        .with_for_update(read=True, key_share=True, of=Stage).first()
     )
     if etapa is None:
         raise HTTPException(status_code=422, detail="Etapa inválida.")
     return etapa
+
+
+def _exigir_contato(db: Session, membro: Member, contact_id: Optional[int]) -> None:
+    if contact_id is not None and not db.query(Contact.id).filter(
+        Contact.id == contact_id, Contact.org_id == membro.org_id
+    ).first():
+        raise HTTPException(status_code=422, detail="Pessoa não encontrada.")
 
 
 def _exigir_aberto(negocio: Deal) -> None:
@@ -180,10 +209,9 @@ def _encerrar(db: Session, membro: Member, negocio: Deal, status: str,
         _registrar(db, negocio, membro, status, **({"reason": motivo} if motivo else {}))
 
 
-def _apagar(db: Session, negocio: Deal) -> None:
-    for tabela in (DealEvent, Activity):
-        db.query(tabela).filter(tabela.deal_id == negocio.id).delete()
-    db.delete(negocio)
+def _apagar(db: Session, ids: List[int]) -> None:
+    for coluna in (DealEvent.deal_id, Activity.deal_id, Deal.id):
+        db.query(coluna.class_).filter(coluna.in_(ids)).delete(synchronize_session=False)
 
 
 def _gravar_funil(db: Session, recusa: str) -> None:
@@ -195,7 +223,7 @@ def _gravar_funil(db: Session, recusa: str) -> None:
 
 
 # ── Saída ────────────────────────────────────────────────────────────────────
-def _utc(data: Optional[datetime]) -> Optional[datetime]:
+def utc_na_saida(data: Optional[datetime]) -> Optional[datetime]:
     """O SQLite devolve sem fuso; sem o "+00:00" o navegador leria hora local."""
     return data.replace(tzinfo=UTC) if data and data.tzinfo is None else data
 
@@ -204,10 +232,12 @@ def _saida(n: Deal, proxima: Optional[datetime] = None) -> dict:
     return {
         "id": n.id, "title": n.title, "value_cents": n.value_cents, "currency": n.currency,
         "status": n.status, "stage_id": n.stage_id, "lost_reason": n.lost_reason,
-        "created_at": _utc(n.created_at), "closed_at": _utc(n.closed_at),
-        "stage_since": _utc(n.stage_since), "next_due_at": _utc(proxima),
+        "created_at": utc_na_saida(n.created_at), "closed_at": utc_na_saida(n.closed_at),
+        "stage_since": utc_na_saida(n.stage_since), "next_due_at": utc_na_saida(proxima),
         "lead": {"id": n.lead.id, "name": n.lead.company_name or n.lead.domain,
                  "domain": n.lead.domain} if n.lead else None,
+        "contact": {"id": n.contact.id, "name": n.contact.name, "email": n.contact.email,
+                    "phone": n.contact.phone_e164} if n.contact else None,
     }
 
 
@@ -249,6 +279,8 @@ def salvar_funil(pipeline_id: int, body: PipelineUpdate, db: Session = Depends(g
         raise HTTPException(status_code=422, detail="Há duas etapas com o mesmo nome.")
 
     saem = [s for i, s in atuais.items() if i not in enviados]
+    # Trava antes de contar: quem está movendo um negócio para cá termina antes.
+    db.query(Stage.id).filter(Stage.id.in_([s.id for s in saem])).with_for_update().all()
     for etapa in saem:
         if db.query(Deal.id).filter(Deal.stage_id == etapa.id).first():
             raise HTTPException(status_code=409, detail=(
@@ -283,10 +315,12 @@ def salvar_funil(pipeline_id: int, body: PipelineUpdate, db: Session = Depends(g
 @router.delete("/pipelines/{pipeline_id}", status_code=204)
 def excluir_funil(pipeline_id: int, db: Session = Depends(get_db),
                   membro: Member = Depends(membro_atual)):
+    travar_organizacao(db, membro)
     funil = _funil(db, membro, pipeline_id, editar=True)
     if db.query(Pipeline).filter(Pipeline.org_id == membro.org_id).count() == 1:
         raise HTTPException(status_code=409, detail="Este é o seu único funil.")
     recusa = "Este funil ainda tem negócios. Mova-os ou exclua-os antes."
+    db.query(Stage.id).filter(Stage.pipeline_id == funil.id).with_for_update().all()
     if (db.query(Deal.id).join(Stage, Stage.id == Deal.stage_id)
             .filter(Stage.pipeline_id == funil.id).first()):
         raise HTTPException(status_code=409, detail=recusa)
@@ -316,7 +350,7 @@ def _filtro_de_atencao(atencao: str, funil: Pipeline):
 def quadro(
     status: Literal["open", "won", "lost"] = Query("open"),
     pipeline_id: Optional[int] = Query(None),
-    q: str = Query("", max_length=200),
+    q: Annotated[str, Query(max_length=200), AfterValidator(sem_nulo)] = "",
     min_cents: Optional[int] = Query(None, ge=0, le=VALOR_MAXIMO),
     max_cents: Optional[int] = Query(None, ge=0, le=VALOR_MAXIMO),
     attention: Optional[Literal["overdue", "no_task", "stale"]] = Query(None),
@@ -353,7 +387,8 @@ def quadro(
     previsto = (base.filter(Deal.status == "open")
                 .with_entities(func.sum(Deal.value_cents * Stage.win_probability)).scalar())
 
-    negocios = (base.filter(Deal.status == status).options(joinedload(Deal.lead))
+    negocios = (base.filter(Deal.status == status)
+                .options(joinedload(Deal.lead), joinedload(Deal.contact))
                 .order_by(Deal.updated_at.desc(), Deal.id.desc())
                 .limit(LIMITE_DO_QUADRO).all())
     proximas = dict(
@@ -376,14 +411,15 @@ def em_lote(body: DealBulk, db: Session = Depends(get_db),
     motivo = _motivo(body.reason) if body.action == "lost" else None
     negocios = (db.query(Deal).filter(Deal.id.in_(body.ids), Deal.org_id == membro.org_id)
                 .order_by(Deal.id).with_for_update().all())
+    negocios = [n for n in negocios if _pode_editar(membro, n)]
+    if body.action == "delete":
+        _apagar(db, [n.id for n in negocios])
+        db.commit()
+        return {"done": len(negocios), "skipped": len(set(body.ids)) - len(negocios)}
     feitos = 0
     for negocio in negocios:
         aberto = negocio.status == "open"
-        if not _pode_editar(membro, negocio):
-            continue
-        if body.action == "delete":
-            _apagar(db, negocio)
-        elif aberto == (body.action == "open"):
+        if aberto == (body.action == "open"):
             continue
         elif body.action == "move":
             _mover(db, membro, negocio, destino)
@@ -408,6 +444,7 @@ def _parecido(db: Session, membro: Member, body: DealCreate) -> Optional[Deal]:
 @router.post("/deals", status_code=201)
 def criar(body: DealCreate, db: Session = Depends(get_db),
           membro: Member = Depends(membro_atual)):
+    travar_organizacao(db, membro)
     if body.stage_id is not None:
         etapa = _etapa(db, membro, body.stage_id)
     else:
@@ -418,13 +455,15 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
         Lead.id == body.lead_id, Lead.user_id == membro.user_id
     ).first():
         raise HTTPException(status_code=422, detail="Empresa não encontrada.")
+    _exigir_contato(db, membro, body.contact_id)
     if not body.allow_duplicate and (igual := _parecido(db, membro, body)):
         raise HTTPException(status_code=409, detail={
             "message": "Já existe um negócio aberto parecido.",
             "duplicate": {"id": igual.id, "title": igual.title}})
 
     negocio = Deal(org_id=membro.org_id, owner_id=membro.user_id, stage_id=etapa.id,
-                   lead_id=body.lead_id, title=body.title, value_cents=body.value_cents)
+                   lead_id=body.lead_id, contact_id=body.contact_id, title=body.title,
+                   value_cents=body.value_cents)
     db.add(negocio)
     db.flush()
     _registrar(db, negocio, membro, "created", stage=etapa.name)
@@ -445,7 +484,7 @@ def detalhe(deal_id: int, db: Session = Depends(get_db),
         **_saida(negocio),
         "can_edit": _pode_editar(membro, negocio),
         "pipeline": _saida_do_funil(db.get(Pipeline, negocio.stage.pipeline_id)),
-        "events": [{"kind": e.kind, "detail": e.detail, "created_at": _utc(e.created_at)}
+        "events": [{"kind": e.kind, "detail": e.detail, "created_at": utc_na_saida(e.created_at)}
                    for e in eventos],
         "activities": [ActivityOut.model_validate(a) for a in atividades],
     }
@@ -462,6 +501,10 @@ def editar(deal_id: int, body: DealUpdate, db: Session = Depends(get_db),
         if novo is not None and novo != getattr(negocio, campo):
             mudou[campo] = [getattr(negocio, campo), novo]
             setattr(negocio, campo, novo)
+    if "contact_id" in body.model_fields_set and body.contact_id != negocio.contact_id:
+        _exigir_contato(db, membro, body.contact_id)
+        mudou["contact_id"] = [negocio.contact_id, body.contact_id]
+        negocio.contact_id = body.contact_id
     if mudou:
         _registrar(db, negocio, membro, "edited", **mudou)
     db.commit()
@@ -502,7 +545,7 @@ def encerrar(deal_id: int, body: DealClose, db: Session = Depends(get_db),
 @router.delete("/deals/{deal_id}", status_code=204)
 def excluir(deal_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
-    _apagar(db, _negocio(db, membro, deal_id, editar=True))
+    _apagar(db, [_negocio(db, membro, deal_id, editar=True).id])
     db.commit()
 
 
@@ -518,8 +561,10 @@ def anotar(deal_id: int, body: DealActivity, db: Session = Depends(get_db),
             raise HTTPException(status_code=422, detail="Escreva a nota antes de salvar.")
     elif body.due_at is None:
         raise HTTPException(status_code=422, detail="Escolha a data e a hora.")
+    # A tarefa vai para a fila do responsável; a nota fica com quem escreveu.
+    dono = membro.user_id if body.type == "note" else negocio.owner_id
     atividade = Activity(
-        deal_id=negocio.id, user_id=membro.user_id, type=body.type, notes=texto or None,
+        deal_id=negocio.id, user_id=dono, type=body.type, notes=texto or None,
         due_at=body.due_at.astimezone(UTC) if body.due_at and body.type != "note" else None)
     db.add(atividade)
     db.commit()

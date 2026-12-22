@@ -306,3 +306,48 @@ def test_notas_e_tarefas_do_negocio(como, db):
     assert [a["id"] for a in ana.get(url).json()["activities"]] == [tarefa["id"]]
     ana.delete(url)
     assert db.query(Activity).count() == 0
+
+
+# ── Achados da revisão ───────────────────────────────────────────────────────
+def test_tarefa_de_negocio_encerrado_sai_das_filas(como):
+    ana = como(ANA)
+    url = f"/api/deals/{_criar(ana)['id']}"
+    ana.post(f"{url}/activities", json={"type": "call", "due_at": "2026-01-01T10:00:00Z"})
+
+    def filas():
+        painel = ana.get("/api/dashboard/metrics").json()
+        return (len(ana.get("/api/activities/pending").json()),
+                len(ana.get("/api/agenda").json()["negocios"]), painel["followups_atrasados"])
+
+    assert filas() == (1, 1, 1)
+    assert ana.get("/api/dashboard/metrics").json()["ligacoes_realizadas"] == 0
+    ana.post(f"{url}/close", json={"status": "won"})
+    assert filas() == (0, 0, 0)
+    ana.post(f"{url}/close", json={"status": "open"})
+    assert filas() == (1, 1, 1)
+
+
+def test_tarefa_segue_as_permissoes_do_negocio(como, db):
+    org = (como(ANA).get("/api/deals"), db.get(Member, ANA).org_id)[1]
+    db.add_all([Member(user_id=BIA, org_id=org, role="seller"),
+                Member(user_id="caio-3", org_id=org, role="seller")])
+    db.commit()
+    url = f"/api/deals/{_criar(como(BIA))['id']}"
+    tarefa = como(ANA).post(f"{url}/activities", json={
+        "type": "task", "due_at": "2026-01-01T10:00:00Z"}).json()
+    alvo = f"/api/activities/{tarefa['id']}"
+    assert [a["id"] for a in como(BIA).get("/api/activities/pending").json()] == [tarefa["id"]]
+    assert como("caio-3").patch(alvo, json={"completed": True}).status_code == 403
+    assert como("de-fora").patch(alvo, json={"completed": True}).status_code == 404
+    assert como(BIA).patch(alvo, json={"completed": True}).status_code == 200
+
+
+def test_entradas_que_derrubavam_o_servidor(como):
+    ana = como(ANA)
+    url = f"/api/deals/{_criar(ana)['id']}"
+    for data in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-03:00"):
+        assert ana.post(f"{url}/activities", json={"type": "task", "due_at": data}).status_code == 422
+    assert ana.post("/api/deals", json={"title": "a\0b"}).status_code == 422
+    assert ana.post(f"{url}/activities", json={"type": "note", "notes": "a\0b"}).status_code == 422
+    assert ana.post(f"{url}/close", json={"status": "lost", "reason": "\0"}).status_code == 422
+    assert ana.get("/api/deals?q=%00").status_code == 422

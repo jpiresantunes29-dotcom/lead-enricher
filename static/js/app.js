@@ -5374,6 +5374,15 @@ async function loadAgenda(){
   }
 }
 
+async function agConcluirNegocio(botao,id){
+  botao.disabled=true;
+  try{
+    const resp=await authFetch(`/api/activities/${id}`,{method:'PATCH',body:JSON.stringify({completed:true})});
+    if(!resp.ok)throw new Error();
+    loadAgenda();loadTodayFollowupsCount();
+  }catch(e){botao.disabled=false;botao.textContent='Tentar de novo';}
+}
+
 function renderAgenda(d){
   const res=(d&&d.resumo)||{};
   const atr=(d&&d.atrasadas)||[];
@@ -5395,7 +5404,8 @@ function renderAgenda(d){
   </div>`;
 
   const main=document.getElementById('ag-main');
-  if(!atr.length&&!hoje.length){
+  const neg=(d&&d.negocios)||[];
+  if(!atr.length&&!hoje.length&&!neg.length){
     main.innerHTML=`<div class="panel"><div class="muted-box">
       ${ehHoje?'Nada para hoje.':'Nada neste dia.'}
       <div class="ag-empty-acts">
@@ -5409,7 +5419,13 @@ function renderAgenda(d){
       <div class="ag-sec-head"><h3>${titulo}</h3><span class="fu-tag ${classe}">${lista.length}</span></div>
       ${lista.map(it=>agItemHtml(it,late)).join('')}
     </section>`:'';
-  main.innerHTML=secao('Atrasadas',atr,true,'late')+secao(ehHoje?'Hoje':'Neste dia',hoje,false,'today');
+  const negocios=neg.length?`<section class="ag-sec">
+      <div class="ag-sec-head"><h3>Tarefas de negócios</h3><span class="fu-tag">${neg.length}</span></div>
+      <div class="panel"><ul class="deal-events">${neg.map(a=>`<li><span><a class="btn-link" href="#negocio-${a.deal_id}">${esc(a.deal_title)}</a> ${esc(ACT_LABELS[a.type]||a.type)}${a.notes?`: ${esc(a.notes)}`:''}</span>
+        <span class="deal-row-act"><time class="${new Date(a.due_at)<new Date()?'deal-late':''}">${new Date(a.due_at).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}</time>
+        <button type="button" class="btn-link" onclick="agConcluirNegocio(this,${a.id})">Concluir</button></span></li>`).join('')}</ul></div>
+    </section>`:'';
+  main.innerHTML=secao('Atrasadas',atr,true,'late')+negocios+secao(ehHoje?'Hoje':'Neste dia',hoje,false,'today');
 }
 
 function agItemHtml(it,late){

@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from middleware.auth import get_current_user
 from models.database import (
@@ -18,6 +18,7 @@ from models.schemas import (
     ActivityOut, CadenciaRequest, ClientesRequest, LeadOut, LoteRequest,
 )
 from services import cadence as cad
+from services.atividades import sem_negocio_encerrado
 from services.domain_list import parse as parse_domains
 from services.tier_classifier import apply_tier, team_of
 
@@ -126,6 +127,15 @@ def agenda(
         .order_by(Lead.tier.asc().nullslast(), Activity.due_at.asc())
         .all()
     )
+    de_negocios = (
+        sem_negocio_encerrado(db.query(Activity))
+        .options(joinedload(Activity.deal))
+        .filter(
+            Activity.user_id == user_id, Activity.deal_id.isnot(None),
+            Activity.completed_at.is_(None), Activity.due_at < fim, Activity.type != "note",
+        )
+        .order_by(Activity.due_at.asc()).all()
+    )
     dm_ids = {a.decision_maker_id for a, _ in rows if a.decision_maker_id}
     dms = {d.id: d for d in db.query(DecisionMaker).filter(DecisionMaker.id.in_(dm_ids))} \
         if dm_ids else {}
@@ -162,6 +172,7 @@ def agenda(
         "resumo": {"atrasadas": len(atrasadas), "hoje": len(hoje), "por_tier": por_tier},
         "atrasadas": atrasadas,
         "hoje": hoje,
+        "negocios": [ActivityOut.model_validate(a) for a in de_negocios],
     }
 
 
