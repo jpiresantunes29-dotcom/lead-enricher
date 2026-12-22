@@ -11,7 +11,7 @@
   <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/fonts/fonts.css?v=1" />
   <link rel="stylesheet" href="/static/css/tokens.css?v=2" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=50" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=51" />
 </head>
 <body class="app-body">
 
@@ -71,6 +71,13 @@
       <span class="nav-txt">
         <span class="nav-lbl">Negócios</span>
         <span class="nav-desc">Vendas por etapa</span>
+      </span>
+    </button>
+    <button class="app-nav-btn" data-route="contatos" onclick="nav('contatos')" title="Pessoas com quem você negocia">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1"/><path d="M16 4a4 4 0 0 1 0 8"/><path d="M19 15a6 6 0 0 1 3 5v1"/></svg>
+      <span class="nav-txt">
+        <span class="nav-lbl">Contatos</span>
+        <span class="nav-desc">Pessoas e telefones</span>
       </span>
     </button>
     <button class="app-nav-btn" data-route="agenda" onclick="nav('agenda')" title="Quem contatar hoje, com ligação, WhatsApp e e-mail a um clique">
@@ -223,6 +230,10 @@
 
       <div class="tb-slot" data-slot="negocios">
         <button type="button" class="btn-outline" onclick="openDealForm()">Novo negócio</button>
+      </div>
+
+      <div class="tb-slot" data-slot="contatos">
+        <button type="button" class="btn-outline" onclick="openContactForm()">Nova pessoa</button>
       </div>
 
       <div class="tb-slot" data-slot="chat">
@@ -401,8 +412,14 @@
 
   <!-- ── VIEW: NEGÓCIOS (funil de vendas) ── -->
   <section class="view view--wide" id="view-negocios">
-    <p id="deal-notice" class="deal-notice" role="status" hidden></p>
+    <p class="deal-notice" role="status" hidden></p>
     <div id="negocios-body"></div>
+  </section>
+
+  <!-- ── VIEW: CONTATOS (pessoas) ── -->
+  <section class="view view--wide" id="view-contatos">
+    <p class="deal-notice" role="status" hidden></p>
+    <div id="contatos-body"></div>
   </section>
 
   <!-- ── VIEW: AGENDA (cadência do dia) ── -->
@@ -560,10 +577,11 @@
    de sessão de todo mundo que abre o app. #}
 <script src="/static/vendor/supabase.js?v=2.112.0"></script>
 <script src="/static/js/theme.js?v=1"></script>
-<script src="/static/js/app.js?v=48"></script>
+<script src="/static/js/app.js?v=49"></script>
 {# Grade da planilha: vive em arquivo próprio porque é o único trecho do app
    com edição célula a célula e teclado próprio. #}
 <script src="/static/js/sheet.js?v=25"></script>
-<script src="/static/js/deals.js?v=2"></script>
+<script src="/static/js/deals.js?v=3"></script>
+<script src="/static/js/contacts.js?v=1"></script>
 </body>
 </html>

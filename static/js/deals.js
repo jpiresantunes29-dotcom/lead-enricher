@@ -42,6 +42,11 @@ async function funnelApi(url,method='GET',body){
   if(resp.status===204)return null;
   const j=await resp.json().catch(()=>null);
   if(resp.ok&&j)return j;
+  const invalido=Array.isArray(j?.detail)?j.detail[0]:null;
+  if(invalido?.msg?.startsWith('Value error, ')){
+    const msg=invalido.msg.slice(13);
+    throw _campoInvalido(invalido.loc.at(-1),msg[0].toUpperCase()+msg.slice(1)+'.');
+  }
   const erro=new Error(typeof j?.detail==='string'?j.detail
     :j?.detail?.message?j.detail.message
     :resp.status===429?'Muitas ações seguidas. Espere um minuto.'
@@ -53,7 +58,7 @@ async function funnelApi(url,method='GET',body){
 
 /* `desfazer` acrescenta o botão que reverte a ação recém-feita. */
 function dealNotice(txt,erro=false,desfazer=null){
-  const el=document.getElementById('deal-notice');
+  const el=document.querySelector('.view.active .deal-notice');
   if(!el)return;
   el.textContent=txt;
   if(desfazer){
@@ -341,6 +346,7 @@ function dealEventText(ev){
   const partes=[];
   if(d.title)partes.push(`nome de “${d.title[0]}” para “${d.title[1]}”`);
   if(d.value_cents)partes.push(`valor de ${dealMoney(d.value_cents[0])} para ${dealMoney(d.value_cents[1])}`);
+  if(d.contact_id)partes.push(d.contact_id[1]?'a pessoa de contato':'o negócio, retirando a pessoa de contato');
   return 'Alterou '+(partes.join(' e ')||'o negócio');
 }
 
@@ -452,6 +458,7 @@ function renderDeal(){
     <article class="panel deal-detail">
       <header><h2>${esc(n.title)}</h2><div class="deal-value">${dealMoney(n.value_cents)}</div></header>
       ${n.lead?`<p>Empresa: <button type="button" class="btn-link" onclick="loadLeadIntoView(${n.lead.id})">${esc(n.lead.name)}</button></p>`:'<p class="deal-muted">Sem empresa vinculada</p>'}
+      ${n.contact?`<p>Pessoa: <a class="btn-link" href="#contato-${n.contact.id}">${esc(n.contact.name)}</a>${n.contact.phone?`, ${esc(contactPhone(n.contact.phone))}`:''}</p>`:''}
       ${situacao}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
       <div class="deal-actions">${acoes}</div>
@@ -496,11 +503,12 @@ function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
       if(ex.message==='not_authenticated'){dlg.close();return;}
       erro.textContent=ex.message;erro.hidden=false;
       if(ex.duplicate){
-        erro.insertAdjacentHTML('beforeend',` <a class="btn-link" href="#negocio-${Number(ex.duplicate.id)}">Abrir “${esc(ex.duplicate.title)}”</a>
-          <label class="deal-check"><input type="checkbox" name="allow">Criar outro mesmo assim</label>`);
+        erro.insertAdjacentHTML('beforeend',` <a class="btn-link" href="#${ex.duplicate.title?'negocio':'contato'}-${Number(ex.duplicate.id)}">Abrir “${esc(ex.duplicate.title||ex.duplicate.name)}”</a>
+          <label class="deal-check"><input type="checkbox" name="allow">Cadastrar mesmo assim</label>`);
         erro.querySelector('a').onclick=()=>dlg.close();
       }
-      if(ex.campo){const c=form.elements[ex.campo];c.setAttribute('aria-invalid','true');c.focus();}
+      const c=ex.campo&&form.elements[ex.campo];
+      if(c){c.closest('details')?.setAttribute('open','');c.setAttribute('aria-invalid','true');c.focus();}
     }finally{botao.disabled=false;botao.textContent=acao;}
   };
   dlg.showModal();
@@ -508,7 +516,7 @@ function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
 
 function _campoInvalido(campo,msg){const e=new Error(msg);e.campo=campo;return e;}
 
-async function openDealForm({stageId=null,deal=false,lead=null}={}){
+function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
   const n=deal?_deal:null;
   dealDialog({
     titulo:n?'Editar negócio':'Novo negócio',
@@ -518,35 +526,29 @@ async function openDealForm({stageId=null,deal=false,lead=null}={}){
       <label>Valor (R$)<input name="value" inputmode="decimal" placeholder="0,00"
         value="${n?(n.value_cents/100).toLocaleString('pt-BR',{minimumFractionDigits:2}):''}"></label>
       ${n?'':lead?`<p>Empresa: <strong>${esc(lead.name)}</strong></p>`
-        :'<label>Empresa (opcional)<select name="lead"><option value="">Carregando empresas…</option></select></label>'}`,
+        :companyField(contact?.lead)}
+      ${personField(n?n.contact:contact)}`,
     enviar:async form=>{
       const title=form.elements.title.value.trim(),cents=parseMoney(form.elements.value.value);
       if(!title)throw _campoInvalido('title','Dê um nome ao negócio.');
       if(cents===null)throw _campoInvalido('value','Valor inválido. Use o formato 2.500,00.');
+      const contact_id=chosenPerson(form);
       if(n){
-        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents});
+        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,contact_id});
         await loadDeal(n.id,true);
         return;
       }
       const allow_duplicate=!!form.elements.allow?.checked;
       const lead_id=lead?lead.id:Number(form.elements.lead.value)||null;
-      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,allow_duplicate,
-        stage_id:stageId||(!lead&&_board?_board.pipeline.stages[0].id:null)});
-      if(lead||_deal){nav('negocio-'+novo.id);return;}
+      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,allow_duplicate,
+        stage_id:stageId||(!lead&&!contact&&_board?_board.pipeline.stages[0].id:null)});
+      if(lead||contact||_deal){nav('negocio-'+novo.id);return;}
       _dealStatus='open';
       await loadDeals(true);
       dealNotice('Negócio criado.');
     },
   });
-  const sel=document.querySelector('#deal-dialog select[name=lead]');
-  if(!sel)return;
-  try{
-    const resp=await authFetch('/api/leads?per_page=100');
-    if(!resp.ok)throw new Error();
-    const leads=await resp.json();
-    sel.innerHTML='<option value="">Sem empresa</option>'+leads.map(l=>
-      `<option value="${l.id}">${esc(l.company_name||l.domain)}</option>`).join('');
-  }catch(_){sel.innerHTML='<option value="">Não foi possível listar as empresas</option>';}
+  loadCompanies();
 }
 
 const DEAL_REASON=`<label>Motivo<input name="reason" maxlength="300" required autofocus list="deal-reasons" placeholder="Escolha ou escreva"></label>

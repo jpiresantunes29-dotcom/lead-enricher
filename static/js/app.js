@@ -377,7 +377,7 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id))document.getElementById(id).classList.remove('open');}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','lote','import','sheet','dashboard','pipeline','negocios','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
 
 function nav(route){
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
@@ -406,6 +406,10 @@ const VIEW_META={
   negocios:{
     title:'Negócios',
     sub:'Suas vendas em andamento, por etapa.',
+  },
+  contatos:{
+    title:'Contatos',
+    sub:'As pessoas com quem você negocia.',
   },
   pipeline:{
     title:'Pipeline',
@@ -473,6 +477,12 @@ function applyRoute(){
     loadDeal(Number(h.slice(8)));
     return;
   }
+  if(/^contato-\d+$/.test(h)&&typeof loadContact==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('contatos');
+    loadContact(Number(h.slice(8)));
+    return;
+  }
   if(!ROUTES.includes(h))h='';
   if(h&&!_profile){
     _pendingRoute=h;
@@ -488,6 +498,7 @@ function applyRoute(){
   else if(h==='dashboard')loadDashboard();
   else if(h==='pipeline')loadPipeline();
   else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
+  else if(h==='contatos'&&typeof loadContacts==='function')loadContacts();
   else if(h==='agenda')loadAgenda();
   else if(h==='followups')loadFollowups();
   else if(h==='conversas')loadConversas();
