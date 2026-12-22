@@ -59,62 +59,7 @@ body{
 }
 .btn-link:hover{opacity:.75}
 
-/* ══════════════ SHELL ══════════════ */
-.app-shell{display:flex;min-height:100vh;width:100%}
-.app-content{flex:1;min-width:0;display:flex;flex-direction:column}
-
-/* ── Sidebar institucional ── */
-.app-sidebar{
-  width:252px;flex-shrink:0;
-  position:sticky;top:0;height:100vh;z-index:200;
-  display:flex;flex-direction:column;
-  background:var(--sb);color:var(--sb-txt);
-  border-right:1px solid var(--sb-line);
-  padding:12px 8px 10px;
-}
-.sb-logo{
-  display:flex;align-items:center;gap:9px;
-  padding:4px 8px 14px;color:var(--sb-txt);
-  font-size:14px;font-weight:600;letter-spacing:-.2px;
-}
-.sb-logo-mark{
-  width:24px;height:24px;border-radius:6px;flex-shrink:0;
-  background:var(--accent);color:var(--accent-ink);
-  display:flex;align-items:center;justify-content:center;
-  font-size:13px;font-weight:700;
-}
-.sb-logo-text{font-family:var(--font-head);font-weight:600;white-space:nowrap;overflow:hidden}
-
-.sb-nav{display:flex;flex-direction:column;gap:1px;overflow-y:auto}
-.sb-group{
-  font-size:11px;font-weight:500;
-  color:var(--sb-txt-3);padding:14px 10px 4px;
-  font-family:var(--font-head);
-}
-.sb-group:first-child{padding-top:2px}
-.app-nav-btn{
-  position:relative;
-  display:flex;align-items:center;gap:9px;width:100%;
-  padding:6px 10px;border-radius:6px;
-  color:var(--sb-txt-2);transition:background .12s,color .12s;text-align:left;
-}
-.app-nav-btn svg{width:15px;height:15px;flex-shrink:0;opacity:.75}
-.nav-txt{display:flex;flex-direction:column;min-width:0;gap:1px}
-.nav-lbl{font-size:13px;font-weight:500;color:var(--sb-txt);white-space:nowrap}
-/* A descrição segue no tooltip (title) de cada item; na lista fica só o nome. */
-.nav-desc{display:none}
-.app-nav-btn:hover{background:var(--sb-2);color:var(--sb-txt)}
-.app-nav-btn:hover svg{opacity:1}
-.app-nav-btn.active{background:var(--accent-bg)}
-.app-nav-btn.active svg{opacity:1;color:var(--accent-h)}
-.app-nav-btn.active .nav-lbl{color:var(--accent-h);font-weight:600}
-.nav-badge{
-  background:var(--surface-2);color:var(--text-2);
-  font-size:10.5px;font-weight:600;line-height:1.6;
-  padding:0 7px;border-radius:99px;margin-left:auto;flex-shrink:0;
-}
-
-/* ── Rodapé da sidebar: a conta ──
+/* ── Conta ──
    Padrão dos SaaS de referência (Linear, Vercel, Notion): um botão com
    avatar, nome e e-mail abre um menu com a conta e as integrações, e o Sair
    fica no fim, separado e em vermelho. */
@@ -174,21 +119,7 @@ body{
 .sb-menu-sep{height:1px;background:var(--border);margin:6px 2px}
 @media (prefers-reduced-motion:reduce){.sb-menu{animation:none}}
 
-/* ══════════════ TOPBAR ══════════════ */
-.app-topbar{
-  position:sticky;top:0;z-index:150;
-  display:flex;align-items:center;justify-content:space-between;
-  gap:20px;flex-wrap:wrap;
-  padding:10px 24px;min-height:48px;
-  background:var(--bg);
-  border-bottom:1px solid var(--border);
-}
-.tb-head{min-width:0}
-.tb-title{
-  font-family:var(--font-head);
-  font-size:15px;font-weight:600;letter-spacing:-.2px;
-}
-.tb-sub{font-size:12px;color:var(--text-3);margin-top:1px}
+/* ══════════════ AÇÕES DA TELA ══════════════ */
 .tb-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tb-slot{display:none;align-items:center;gap:10px;flex-wrap:wrap}
 .tb-slot.active{display:flex}
@@ -205,7 +136,6 @@ body{
 }
 .tb-input:focus{border-color:var(--accent)}
 .tb-input::placeholder{color:var(--text-3)}
-.tb-new.hidden{display:none}
 
 /* Segmented control (período do dashboard) */
 .seg{display:inline-flex;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:2px}
@@ -217,15 +147,6 @@ body{
 .seg-btn.active{background:var(--bg-2);color:var(--accent);}
 
 /* ══════════════ MAIN / VIEWS ══════════════ */
-.app-main{
-  flex:1;width:100%;
-  display:flex;flex-direction:column;align-items:center;
-  padding:26px 32px 72px;
-}
-.view{display:none;width:100%;max-width:1120px}
-.view.active{display:block;animation:viewIn .25s ease}
-@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.view--wide{max-width:1320px}
 .view-note{font-size:12px;color:var(--text-3);margin-bottom:12px}
 
 .panel{
@@ -1719,50 +1640,13 @@ body{
 .chat-mention-item span{font-size:12px;color:var(--text-3)}
 .chat-mention-item.on,.chat-mention-item:hover{background:var(--surface)}
 
-/* ══════════════ VIEW: FOLLOW-UPS ══════════════ */
-.fu-head{
-  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  padding:14px 22px;border-bottom:1px solid var(--border);background:var(--surface);
-  font-size:12.5px;color:var(--text-2);
-}
+/* Etiquetas de contagem da agenda */
 .fu-tag{
   font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:99px;
   background:var(--surface-2);color:var(--text-2);
 }
 .fu-tag.late{background:var(--err-bg);color:var(--err);border:1px solid var(--err-border)}
 .fu-tag.today{background:var(--accent-bg);color:var(--accent);border:1px solid var(--accent-border)}
-/* Follow-ups como a lista de tarefas do CRM de referência: tabela com
-   faixas de data (Atrasadas, Hoje, Amanhã…) e um círculo para concluir. */
-.fu-tbl td{white-space:normal}
-.fu-group td{
-  padding:7px 14px 7px 20px!important;background:var(--sb);
-  font-size:12px;font-weight:500;color:var(--text-2);
-  border-bottom:1px solid var(--border);
-}
-.fu-group span{color:var(--text-3);margin-left:4px}
-.lead-tbl tbody tr.fu-group:hover{background:var(--sb)}
-.fu-td-check{width:44px;padding-right:0!important}
-.fu-check{
-  display:block;width:16px;height:16px;border-radius:50%;
-  border:1.5px solid var(--border-2);transition:border-color .12s,background .12s;
-}
-.fu-check:hover{border-color:var(--ok);background:var(--ok-bg)}
-.fu-td-task{min-width:220px}
-.fu-kind{display:block;font-size:13px;font-weight:500;color:var(--text)}
-.fu-notes{display:block;font-size:12px;color:var(--text-3);margin-top:1px;max-width:52ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fu-lead{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);padding:0;text-align:left}
-.fu-lead:hover{color:var(--text);text-decoration:underline}
-.fu-when{font-size:12.5px;color:var(--text-2);white-space:nowrap!important}
-.fu-when svg{width:13px;height:13px;color:var(--text-3);vertical-align:-2px;margin-right:6px}
-.fu-when.late{color:var(--err)}
-.fu-when.late svg{color:var(--err)}
-.fu-td-act{text-align:right;width:1%}
-.fu-btn{
-  font-size:12px;font-weight:500;color:var(--text-2);
-  padding:5px 10px;border-radius:6px;border:1px solid var(--border);
-  background:var(--bg-2);transition:all .15s;white-space:nowrap;
-}
-.fu-btn:hover{border-color:var(--border-2);color:var(--text)}
 
 /* ══════════════ VIEW: HISTÓRICO ══════════════ */
 .tbl-scroll{overflow-x:auto}
@@ -2357,64 +2241,18 @@ body{
 }
 
 /* ── Footer institucional ── */
-.app-footer{
-  display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;
-  padding:18px 32px;border-top:1px solid var(--border);
-  background:var(--bg-2);
-  font-size:12px;color:var(--text-3);
-}
-.app-footer-links{display:flex;gap:16px;flex-wrap:wrap}
-.app-footer-links a{color:var(--text-2);transition:color .15s}
-.app-footer-links a:hover{color:var(--accent)}
 
 /* ══════════════ RESPONSIVO ══════════════ */
 @media(max-width:1240px){
   .dash-cols{grid-template-columns:1fr}
 }
-/* Sidebar colapsa para ícones */
-@media(max-width:1100px) and (min-width:721px){
-  .app-sidebar{width:64px;padding:16px 10px 14px}
-  .sb-logo{justify-content:center;padding:4px 0 14px}
-  .sb-logo-text,.nav-txt,.sb-group,.sb-auth-hint,.sb-user-txt,.sb-acct-chev{display:none}
-  .app-nav-btn{justify-content:center;padding:11px 0}
-  .sb-acct{justify-content:center;padding:6px 0;min-height:44px}
-  /* Trilho estreito: o menu abre ao lado da barra, não acima dela. */
-  .sb-menu{left:calc(100% + 12px);right:auto;bottom:0;width:248px;transform-origin:bottom left}
-  .nav-badge{position:absolute;top:4px;right:6px;margin:0}
-  .sb-enter-btn{padding:9px 4px;font-size:11px}
-}
-/* Sidebar vira barra superior no mobile */
 @media(max-width:720px){
-  .app-shell{flex-direction:column}
-  .app-sidebar{
-    width:100%;height:auto;position:sticky;top:0;
-    flex-direction:row;align-items:center;gap:4px;
-    padding:8px 10px;
-  }
-  .sb-logo{padding:0 6px}
-  .sb-logo-text{display:none}
-  .sb-nav{flex-direction:row;gap:2px;flex:1;min-width:0;overflow-x:auto;-webkit-overflow-scrolling:touch}
-  .sb-group{display:none}
-  .app-nav-btn{width:auto;padding:8px 10px;justify-content:center}
-  .nav-txt{display:none}
-  .nav-badge{margin-left:2px}
-  .sb-bottom{margin:0 0 0 auto;padding:0;border-top:none}
-  .sb-auth-hint,.sb-user-txt,.sb-acct-chev{display:none}
-  .sb-acct{padding:4px;min-height:44px;min-width:44px;justify-content:center}
-  /* Barra superior: o menu desce, alinhado à direita. */
-  .sb-menu{top:calc(100% + 8px);bottom:auto;left:auto;right:0;width:260px;transform-origin:top right}
-  .sb-enter-btn{width:auto;padding:8px 14px}
-  .app-topbar{padding:12px 16px}
-  .app-main{padding:18px 16px 56px}
   .tb-input{width:100%;flex:1}
-  .tb-slot{width:100%}
+  .tb-slot,.tb-actions{width:100%}
   /* No toque ninguém arrasta cartão: a dica sai e a busca fica com a linha toda. */
   .tb-slot[data-slot="pipeline"] .tb-hint{display:none}
-  .tb-actions{width:100%}
-  .tb-new{width:100%;justify-content:center}
 }
 @media(max-width:860px){
-  .tb-title{font-size:17px}
   .sp-title{font-size:26px}
   .sa-list{grid-template-columns:repeat(2,minmax(0,1fr))}
   .result-hdr{padding-left:18px;padding-right:18px}
@@ -3154,3 +2992,54 @@ button.tier-badge:focus-visible,.tf-chip:focus-visible,.np-btn:focus-visible,.ag
 .contact-more summary{cursor:pointer;min-height:32px}
 .contact-more label{margin-top:var(--space-3)}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ══════════════ VIEW: ATIVIDADES ══════════════ */
+#view-followups ul{list-style:none;padding:0;margin:0}
+.atv-grupo{margin:var(--space-4) 0 var(--space-2);font-size:13px;color:var(--text-2)}
+.atv-lista{padding:0 var(--space-4)}
+.atv-lista.deal-events li{align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2)}
+.atv-lista.deal-events li:first-child{border-top:0}
+.atv-info{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.atv-info p{color:var(--text-2);white-space:pre-wrap}
+.atv-info time{margin-right:var(--space-2)}
+.atv-info time.atraso{color:var(--err);font-weight:600}
+.atv-feita strong,.atv-item.atv-feita{text-decoration:line-through;color:var(--text-2)}
+.atv-cal{width:100%;table-layout:fixed;border-collapse:collapse;background:var(--bg-2)}
+.atv-cal th,.atv-cal td{border:1px solid var(--border);padding:var(--space-1);vertical-align:top;text-align:left}
+.atv-cal th{font-weight:500;color:var(--text-2)}
+.atv-cal td{height:112px;cursor:pointer}
+.atv-cal td.fora{background:var(--surface)}
+.atv-cal td.hoje{background:var(--accent-bg)}
+.atv-cal td.marcado{outline:2px solid var(--accent);outline-offset:-2px}
+.atv-dia{min-width:28px;min-height:28px;border-radius:var(--radius-sm);color:var(--text)}
+.hoje .atv-dia{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.atv-item{display:block;width:100%;margin-top:var(--space-1);padding:2px var(--space-1);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--text);font-size:12px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.atv-item.atraso{background:var(--err-bg);color:var(--err)}
+.atv-mais{font-size:12px;margin-top:var(--space-1)}
+.atv-conta,.atv-rotulo{display:none}
+.atv-semana td{height:220px}
+.atv-semana .atv-item{white-space:normal;overflow-wrap:anywhere}
+.atv-diaria td{height:auto;cursor:default}
+.atv-diaria th:first-child{width:72px}
+.atv-titulo{font-size:16px;margin:0 var(--space-2);align-self:center}
+.atv-do-dia{margin-top:var(--space-3)}
+#view-followups a:focus-visible,#view-followups button:focus-visible,#view-followups input:focus-visible,
+#view-followups select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.deal-dialog textarea{width:100%;padding:var(--space-2);border:1px solid var(--border-input);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font:inherit;resize:vertical}
+.atv-detalhe{display:grid;gap:var(--space-2);overflow-wrap:anywhere}
+.atv-detalhe p{white-space:pre-wrap;color:var(--text-2)}
+@media(max-width:640px){
+  .atv-lista{padding:0 var(--space-3)}
+  .atv-mes th,.atv-mes td{padding:2px;text-align:center}
+  .atv-mes td{height:52px}
+  .atv-mes .atv-item,.atv-mes .atv-mais{display:none}
+  .atv-mes .atv-conta{display:block;font-size:11px;color:var(--accent-text);font-weight:600}
+  .atv-semana,.atv-semana tbody,.atv-semana tr,.atv-semana td{display:block;width:100%}
+  .atv-semana thead{display:none}
+  .atv-semana td{height:auto;padding:var(--space-2)}
+  .atv-semana .atv-rotulo{display:inline;margin-right:var(--space-2);color:var(--text-2)}
+}
+
+/* ══════════════ CADASTRAR JUNTO ══════════════ */
+.new-record{display:grid;gap:var(--space-3);margin:var(--space-2) 0 0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md)}
+.deal-error ul{margin:var(--space-2) 0;padding-left:var(--space-5)}

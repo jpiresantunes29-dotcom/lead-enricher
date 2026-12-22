@@ -1,0 +1,238 @@
+/* Casca do sistema: barra superior, menu lateral por áreas, cabeçalho da tela, busca e início. */
+:root{
+  --bar:#12302F;--bar-2:#1E4442;--bar-line:#2C5653;--bar-txt:#EDF5F4;--bar-txt-2:#A9C3C0;
+  --canvas:#F1F5F5;--bar-h:48px;--menu-w:224px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bar:#0B1716;--bar-2:#162826;--bar-line:#213835;--canvas:var(--bg)}}
+:root[data-theme="dark"]{--bar:#0B1716;--bar-2:#162826;--bar-line:#213835;--canvas:var(--bg)}
+
+/* ══════ BARRA SUPERIOR ══════ */
+.sys-bar{
+  position:sticky;top:0;z-index:220;height:var(--bar-h);
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:var(--space-4);
+  padding:0 var(--space-3);background:var(--bar);color:var(--bar-txt);
+}
+.sys-ini,.sys-fim{display:flex;align-items:center;gap:var(--space-2);min-width:0}
+.sys-fim{justify-content:flex-end}
+.sys-logo{display:flex;align-items:center;gap:var(--space-2);color:var(--bar-txt);font-weight:600;white-space:nowrap}
+.sys-logo span{
+  display:grid;place-items:center;width:26px;height:26px;border-radius:var(--radius-sm);
+  background:var(--bar-txt);color:var(--bar);font-size:13px;font-weight:700;
+}
+.sys-ic,.sys-bar .theme-toggle{
+  display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;
+  border:0;border-radius:var(--radius-sm);background:none;color:var(--bar-txt-2);
+}
+.sys-ic svg{width:18px;height:18px}
+.sys-ic:hover,.sys-bar .theme-toggle:hover{background:var(--bar-2);color:var(--bar-txt)}
+.sys-areas{display:flex;align-items:center;gap:2px}
+.sys-areas button{
+  height:34px;padding:0 var(--space-3);border-radius:var(--radius-sm);
+  color:var(--bar-txt-2);font-size:13px;font-weight:500;white-space:nowrap;
+}
+.sys-areas button:hover{background:var(--bar-2);color:var(--bar-txt)}
+.sys-areas button.active{background:var(--bar-2);color:var(--bar-txt);font-weight:600}
+.sys-busca{
+  display:flex;align-items:center;gap:var(--space-2);height:34px;width:min(240px,100%);padding:0 var(--space-3);
+  border:1px solid var(--bar-line);border-radius:var(--radius-sm);color:var(--bar-txt-2);font-size:13px;
+}
+.sys-busca svg{width:15px;height:15px;flex-shrink:0}
+.sys-busca kbd{margin-left:auto;font:inherit;font-size:11px;white-space:nowrap}
+.sys-busca:hover{border-color:var(--bar-txt-2);color:var(--bar-txt)}
+.sys-criar{
+  display:flex;align-items:center;gap:var(--space-1);height:34px;padding:0 var(--space-3);flex-shrink:0;
+  border-radius:var(--radius-sm);background:var(--bar-txt);color:var(--bar);font-size:13px;font-weight:600;
+}
+.sys-criar svg{width:15px;height:15px}
+.sys-bar :focus-visible{outline:2px solid var(--bar-txt);outline-offset:2px}
+.criar-menu{
+  position:fixed;inset:calc(var(--bar-h) + 6px) 60px auto auto;margin:0;width:230px;padding:var(--space-1);
+  border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);
+}
+
+/* ══════ CONTA (na barra) ══════ */
+.sys-bar .sb-auth{padding:0}
+.sys-bar .sb-auth-hint,.sys-bar .sb-user-txt,.sys-bar .sb-acct-chev{display:none}
+.sys-bar .sb-acct{min-height:34px;padding:0;border:0;background:none;border-radius:99px}
+.sys-bar .sb-menu{inset:calc(100% + 8px) 0 auto auto;width:256px;transform-origin:top right}
+.sys-bar .sb-enter-btn{width:auto;padding:var(--space-2) var(--space-4)}
+.sb-menu-links{display:flex;flex-wrap:wrap;gap:0 var(--space-3);padding:var(--space-2);font-size:12px}
+.sb-menu-links a{color:var(--text-2);line-height:2}
+.sys-bar .sb-menu :focus-visible{outline-color:var(--accent)}
+
+/* ══════ MENU LATERAL ══════ */
+.app-shell{display:flex;min-height:calc(100vh - var(--bar-h));width:100%}
+.app-sidebar{
+  position:sticky;top:var(--bar-h);z-index:200;width:var(--menu-w);height:calc(100vh - var(--bar-h));flex-shrink:0;
+  display:flex;flex-direction:column;padding:var(--space-3) var(--space-2);
+  background:var(--sb);border-right:1px solid var(--sb-line);
+}
+.sb-nav{flex:1;overflow-y:auto}
+#nav-ajustes{padding-top:var(--space-2);border-top:1px solid var(--sb-line)}
+.app-nav-btn{
+  position:relative;display:flex;align-items:center;gap:var(--space-3);width:100%;min-height:34px;padding:0 var(--space-3);
+  border-radius:var(--radius-sm);color:var(--sb-txt-2);font-size:13px;text-align:left;
+}
+.app-nav-btn svg{width:17px;height:17px;flex-shrink:0}
+.app-nav-btn:hover{background:var(--sb-2);color:var(--sb-txt)}
+.app-nav-btn.active{background:var(--accent-bg);color:var(--accent-text);font-weight:600}
+.nav-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-area{margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--sb-line)}
+.nav-area-btn{
+  display:flex;align-items:center;justify-content:space-between;width:100%;min-height:30px;padding:0 var(--space-3);
+  color:var(--sb-txt-3);font-size:12px;font-weight:600;
+}
+.nav-area-btn svg{width:14px;height:14px}
+.nav-area-btn:hover{color:var(--sb-txt)}
+.app-sidebar :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.nav-badge{
+  margin-left:auto;padding:0 7px;border-radius:99px;background:var(--accent);color:var(--accent-ink);
+  font-size:11px;font-weight:600;line-height:18px;
+}
+
+/* ══════ CABEÇALHO DA TELA ══════ */
+.app-content{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--canvas)}
+.app-topbar{
+  position:sticky;top:var(--bar-h);z-index:150;
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2) var(--space-4);
+  min-height:52px;padding:var(--space-2) var(--space-5);background:var(--bg);border-bottom:1px solid var(--border);
+}
+.tb-title{font-family:var(--font-head);font-size:16px;font-weight:600}
+.tb-sub{color:var(--text-2);font-size:12px}
+.app-main{flex:1;width:100%;padding:var(--space-4) var(--space-5) var(--space-6)}
+.view{display:none;width:100%;max-width:1120px;margin-inline:auto}
+.view.active{display:block}
+.view--wide{max-width:none}
+
+/* ══════ BUSCA GERAL ══════ */
+.busca{
+  width:min(600px,calc(100vw - 24px));margin:72px auto auto;padding:0;
+  border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);
+}
+.busca::backdrop{background:var(--overlay)}
+.busca input{width:100%;height:52px;padding:0 var(--space-4);border:0;border-bottom:1px solid var(--border);background:none;color:inherit;font:inherit;font-size:16px;outline:none}
+#busca-lista{max-height:min(420px,60vh);overflow-y:auto;padding:var(--space-2)}
+#busca-lista p{padding:var(--space-3);color:var(--text-2)}
+#busca-lista h3{padding:var(--space-2) var(--space-3) var(--space-1);color:var(--text-2);font-size:12px;font-weight:600}
+#busca-lista button{display:flex;align-items:center;gap:var(--space-3);width:100%;min-height:40px;padding:0 var(--space-3);border-radius:var(--radius-sm);text-align:left}
+#busca-lista button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#busca-lista button svg{width:16px;height:16px;flex-shrink:0;color:var(--text-2)}
+#busca-lista small{margin-left:auto;color:var(--text-2);white-space:nowrap}
+#busca-lista button:hover,#busca-lista button:focus{background:var(--accent-bg);outline:none}
+
+/* ══════ INÍCIO ══════ */
+.ini-nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-2);overflow:hidden}
+.ini-num{display:grid;gap:2px;padding:var(--space-4);text-align:left}
+.ini-num+.ini-num{border-left:1px solid var(--border)}
+.ini-num:hover{background:var(--surface)}
+.ini-num span,.ini-num small{color:var(--text-2);font-size:12px}
+.ini-num strong{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ini-num.alerta strong{color:var(--err)}
+.ini-cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:var(--space-4);margin:var(--space-4) 0;align-items:start}
+.ini-tit{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--border)}
+.ini-tit h2{font-size:14px;font-weight:600}
+.ini-tarefas,.ini-funil{list-style:none;margin:0;padding:0}
+.ini-tarefas li{display:grid;grid-template-columns:72px minmax(0,1fr) auto;align-items:center;gap:var(--space-3);min-height:44px;padding:var(--space-1) var(--space-4)}
+.ini-tarefas li+li{border-top:1px solid var(--border)}
+.ini-tipo,.ini-que>span{color:var(--text-2);font-size:13px}
+.ini-que{overflow-wrap:anywhere}
+.ini-tarefas time{color:var(--text-2);font-size:13px;white-space:nowrap}
+.ini-tarefas .deal-late{color:var(--err)}
+.ini-funil li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--space-1) var(--space-3);align-items:baseline;padding:var(--space-3) var(--space-4)}
+.ini-funil small{color:var(--text-2)}
+.ini-funil b{font-weight:600;font-variant-numeric:tabular-nums}
+.ini-funil i{grid-column:1/-1;height:6px;min-width:2px;border-radius:3px;background:var(--accent)}
+.ini-areas{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4)}
+.ini-areas h2{padding:0 var(--space-2) var(--space-1);color:var(--text-2);font-size:12px;font-weight:600}
+.ini-areas button{display:flex;align-items:center;gap:var(--space-2);width:100%;min-height:36px;padding:0 var(--space-2);border-radius:var(--radius-sm);text-align:left}
+.ini-areas button:hover{background:var(--surface-2)}
+.ini-areas svg{width:17px;height:17px;color:var(--accent-text)}
+#view-inicio :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* ══════ PADRÕES DE TELA ══════ */
+.menu-sys{position:relative}
+.menu-sys>summary{display:flex;align-items:center;gap:var(--space-1);height:36px;list-style:none;cursor:pointer}
+.menu-sys>summary::-webkit-details-marker{display:none}
+.menu-sys[open]>summary{border-color:var(--accent);color:var(--accent-text)}
+.menu-sys-corpo{
+  position:absolute;top:calc(100% + 4px);left:0;z-index:120;display:grid;gap:var(--space-3);width:240px;padding:var(--space-3);
+  border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-2);box-shadow:var(--shadow-lg);
+}
+.menu-sys--dir .menu-sys-corpo{left:auto;right:0;gap:0;width:180px;padding:var(--space-1)}
+.deal-bar .menu-sys-corpo :is(input,select){width:100%}
+.menu-sys-corpo .btn-primary{justify-content:center}
+.deal-barra{align-items:center}
+.deal-barra form{display:flex;flex:1 1 260px;align-items:center;gap:var(--space-2);min-width:0}
+.deal-barra .deal-q{max-width:360px}
+.deal-barra .deal-q input{width:100%}
+
+/* Situações como abas de uma faixa só, com a previsão à direita. */
+.app-main .deal-tabs{gap:0 var(--space-5);align-items:center;margin-bottom:var(--space-3);border-bottom:1px solid var(--border)}
+.app-main .deal-tabs button{min-height:36px;padding:0 0 var(--space-1);border:0;border-bottom:2px solid transparent;border-radius:0;background:none;align-items:center}
+.app-main .deal-tabs button[aria-pressed="true"]{border-color:var(--accent);background:none}
+.deal-prev{margin-left:auto;color:var(--text-2);font-size:13px}
+.deal-prev strong{color:var(--text)}
+
+/* Etapas em faixa: cada cabeçalho aponta para a seguinte. */
+/* Posicionado para prender os textos só de leitor de tela dentro da rolagem lateral. */
+.kanban-wrap,.tbl-scroll{position:relative}
+#view-negocios .kanban{gap:0;min-width:100%}
+#view-negocios .kb-col{flex:1 0 248px;width:auto;max-width:none;padding:0;border:0;border-radius:0;background:none}
+#view-negocios .kb-col+.kb-col{border-left:1px solid var(--border)}
+#view-negocios .kb-col-hdr{
+  position:relative;padding:var(--space-2) var(--space-5);background:var(--bg-2);border-block:1px solid var(--border);
+}
+#view-negocios .kb-col:not(:last-child) .kb-col-hdr::after{
+  content:'';position:absolute;z-index:1;top:50%;right:-9px;width:17px;height:17px;transform:translateY(-50%) rotate(45deg);
+  background:var(--bg-2);border:solid var(--border);border-width:1px 1px 0 0;
+}
+#view-negocios .kb-cards,#view-negocios .kb-empty,#view-negocios .kb-add{margin:var(--space-2)}
+#view-negocios .kb-add{width:calc(100% - var(--space-4))}
+#view-negocios .kb-col.drag-over{background:var(--accent-bg)}
+
+/* Listas mais densas, com cabeçalho destacado. */
+.app-main .lead-tbl th{background:var(--surface);color:var(--text-2)}
+.app-main .lead-tbl td{padding-block:var(--space-2)}
+#view-followups .atv-lista.deal-events{padding:0 var(--space-4)}
+
+/* ══════ LARGURAS ══════ */
+@media(min-width:861px){
+  .menu-estreito{--menu-w:56px}
+  .menu-estreito .nav-lbl,.menu-estreito .nav-area-btn{display:none}
+  .menu-estreito .app-nav-btn{justify-content:center;padding:0}
+  .menu-estreito .nav-badge{position:absolute;top:0;right:0;padding:0 4px;line-height:15px;font-size:10px}
+}
+/* Menu estreito mostra todos os ícones, mesmo de área fechada: lá não há como abri-la. */
+body:not(.menu-estreito) .nav-area.fechada .nav-area-itens{display:none}
+@media(max-width:1180px){.sys-areas{display:none}.sys-bar{grid-template-columns:auto 1fr}}
+@media(max-width:860px){
+  .app-sidebar{
+    position:fixed;inset:var(--bar-h) auto 0 0;width:min(280px,85vw);height:auto;visibility:hidden;
+    transform:translateX(-100%);transition:transform .18s,visibility .18s;
+  }
+  .app-nav-btn{min-height:44px}
+  .nav-area-btn{min-height:40px}
+  .nav-area.fechada .nav-area-itens{display:none}
+  .gaveta-aberta .app-sidebar{transform:none;visibility:visible;box-shadow:var(--shadow-lg)}
+  .gaveta-aberta::after{content:'';position:fixed;inset:var(--bar-h) 0 0;z-index:190;background:var(--overlay)}
+  .app-topbar{position:static;padding:var(--space-2) var(--space-4)}
+  .app-main{padding:var(--space-3) var(--space-4) var(--space-6)}
+  .ini-cols{grid-template-columns:minmax(0,1fr)}
+  .ini-nums,.ini-areas{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ini-num:nth-child(3){border-left:0}
+  .ini-num:nth-child(n+3){border-top:1px solid var(--border)}
+  .criar-menu{right:12px}
+}
+@media(max-width:560px){
+  .sys-logo b,.sys-busca span,.sys-busca kbd,.sys-criar span{display:none}
+  .sys-busca{width:34px;padding:0;justify-content:center;border:0}
+  .sys-criar{width:34px;padding:0;justify-content:center}
+  .atv-info{flex:1 1 auto}
+  .ini-num strong{font-size:18px}
+  .menu-sys-corpo{left:auto;right:0}
+  .deal-barra form{flex-basis:100%;order:3}
+  .deal-prev{margin-left:0}
+  .ini-tarefas li{grid-template-columns:minmax(0,1fr) auto}
+  .ini-que{grid-column:1/-1;grid-row:2}
+}
+@media (prefers-reduced-motion:reduce){.app-sidebar{transition:none}}

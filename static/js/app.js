@@ -377,7 +377,7 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id))document.getElementById(id).classList.remove('open');}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','inicio','relatorios','produtos','orcamentos','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
 
 function nav(route){
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
@@ -387,8 +387,24 @@ function nav(route){
 
 /* Cada view se apresenta na topbar: o que é a tela e para que serve. */
 const VIEW_META={
+  produtos:{
+    title:'Produtos',
+    sub:'O que você vende, com preço.',
+  },
+  orcamentos:{
+    title:'Orçamentos',
+    sub:'Propostas de preço dos seus negócios.',
+  },
+  relatorios:{
+    title:'Relatórios de vendas',
+    sub:'Resultado das vendas no período escolhido.',
+  },
+  inicio:{
+    title:'Início',
+    sub:'O que pede sua atenção hoje.',
+  },
   search:{
-    title:'Nova análise',
+    title:'Analisar empresa',
     sub:'Digite o site e receba a ficha em segundos.',
   },
   lote:{
@@ -412,19 +428,19 @@ const VIEW_META={
     sub:'As pessoas com quem você negocia.',
   },
   pipeline:{
-    title:'Pipeline',
+    title:'Estágios da prospecção',
     sub:'Seus leads por estágio.',
   },
   agenda:{
-    title:'Agenda',
+    title:'Fila de contato',
     sub:'Quem contatar hoje. Comece pelas atrasadas.',
   },
   followups:{
-    title:'Follow-ups',
-    sub:'Todas as tarefas abertas.',
+    title:'Atividades',
+    sub:'Tarefas, reuniões, ligações e e-mails marcados.',
   },
   dashboard:{
-    title:'Dashboard',
+    title:'Indicadores da prospecção',
     sub:'Ligações, contatos e reuniões do período.',
   },
   conversas:{
@@ -432,11 +448,11 @@ const VIEW_META={
     sub:'WhatsApp com os leads.',
   },
   chat:{
-    title:'Chat',
+    title:'Assistente',
     sub:'Pergunte sobre o pipeline. Use @ para citar um lead.',
   },
   history:{
-    title:'Histórico',
+    title:'Empresas',
     sub:'Todas as empresas analisadas.',
   },
   settings:{
@@ -455,11 +471,12 @@ function showView(v){
   if(s)s.textContent=meta.sub;
   // Só as ações da tela atual ficam visíveis — nada de botão sem contexto.
   document.querySelectorAll('.tb-slot').forEach(el=>el.classList.toggle('active',el.dataset.slot===v));
-  document.getElementById('tb-new-btn')?.classList.toggle('hidden',v==='search');
   window.scrollTo({top:0});
 }
 
-function applyRoute(){
+function applyRoute(troca){
+  // Um orçamento com alterações se salva antes de a tela trocar, ou segura a troca.
+  if(troca?.oldURL&&typeof quoteLeave==='function'&&!quoteLeave(troca.oldURL))return;
   let h=location.hash.slice(1);
   // O simulador virou a "conversa de teste" dentro de Conversas — link/aba
   // salva do endereço antigo continua levando a algum lugar útil.
@@ -483,6 +500,12 @@ function applyRoute(){
     loadContact(Number(h.slice(8)));
     return;
   }
+  if(/^orcamento-\d+$/.test(h)&&typeof loadQuote==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('orcamentos');
+    loadQuote(Number(h.slice(10)));
+    return;
+  }
   if(!ROUTES.includes(h))h='';
   if(h&&!_profile){
     _pendingRoute=h;
@@ -495,12 +518,16 @@ function applyRoute(){
   else if(h==='import')loadImport();
   // A grade vive em sheet.js: se o arquivo não carregou, a view não trava a navegação.
   else if(h==='sheet'&&typeof loadSheet==='function')loadSheet();
+  else if(h==='inicio'&&typeof loadInicio==='function')loadInicio();
+  else if(h==='produtos'&&typeof loadProducts==='function')loadProducts();
+  else if(h==='orcamentos'&&typeof loadQuotes==='function')loadQuotes();
+  else if(h==='relatorios'&&typeof loadReports==='function')loadReports();
   else if(h==='dashboard')loadDashboard();
   else if(h==='pipeline')loadPipeline();
   else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
   else if(h==='contatos'&&typeof loadContacts==='function')loadContacts();
   else if(h==='agenda')loadAgenda();
-  else if(h==='followups')loadFollowups();
+  else if(h==='followups'&&typeof loadActivities==='function')loadActivities();
   else if(h==='conversas')loadConversas();
   else if(h==='chat')loadChat();
   else if(h==='history')loadHistory();
@@ -626,88 +653,6 @@ async function downloadIcs(activityId){
   a.href=url;a.download=`leadenricher_${activityId}.ics`;
   document.body.appendChild(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},1000);
-}
-
-/* ══════ VIEW: FOLLOW-UPS ══════ */
-async function loadFollowups(){
-  const body=document.getElementById('followups-body');
-  const summary=document.getElementById('fu-summary');
-  body.innerHTML='<div class="panel"><div class="muted-box">Carregando…</div></div>';
-  try{
-    const resp=await authFetch('/api/activities/pending');
-    const list=await resp.json();
-    if(!resp.ok){body.innerHTML='<div class="panel"><div class="muted-box">Não foi possível carregar. Tente de novo.</div></div>';return;}
-    if(!list.length){
-      if(summary)summary.textContent='';
-      body.innerHTML=`<div class="panel"><div class="muted-box">
-        Tudo em dia — nenhum follow-up pendente.<br/>
-        Quando você registrar uma ligação sem resposta, a tarefa de retorno aparece aqui.
-        <a class="empty-cta" href="#" onclick="nav('');focusSearch();return false">Analisar um domínio</a>
-      </div></div>`;
-      return;
-    }
-    // A tarefa só traz o lead_id: o nome da empresa vem da lista de leads,
-    // e se ela falhar a linha mostra "Lead #id" — a fila não depende disso.
-    const nomes={},dominios={};
-    try{
-      const rl=await authFetch('/api/leads?per_page=100');
-      if(rl.ok)(await rl.json()).forEach(l=>{nomes[l.id]=l.company_name||l.domain;dominios[l.id]=l.domain;});
-    }catch(e){if(e.message==='not_authenticated')throw e;}
-
-    const now=Date.now();
-    const endOfDay=new Date();endOfDay.setHours(23,59,59,999);
-    const endOfTomorrow=new Date(endOfDay);endOfTomorrow.setDate(endOfTomorrow.getDate()+1);
-    // Grupos como na lista de tarefas do CRM de referência; a API já manda por data.
-    const grupos={late:[],today:[],tomorrow:[],later:[]};
-    list.forEach(a=>{
-      const t=a.due_at?new Date(a.due_at).getTime():Infinity;
-      const g=t<now?'late':t<=endOfDay.getTime()?'today':t<=endOfTomorrow.getTime()?'tomorrow':'later';
-      grupos[g].push(a);
-    });
-    const late=grupos.late.length,today=grupos.today.length;
-    const row=(a,isLate)=>{
-      const due=a.due_at?new Date(a.due_at):null;
-      const when=due?due.toLocaleString('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'sem data';
-      const kind=STEP_LABELS[a.step]||(a.type==='meeting'?'Reunião':'Retornar contato');
-      const empresa=nomes[a.lead_id]||`Lead #${a.lead_id}`;
-      const origem=a.deal_id
-        ? `<a class="fu-lead" href="#negocio-${a.deal_id}" title="Abrir o negócio">${esc(a.deal_title||'Negócio')}</a>`
-        : `<button class="fu-lead" onclick="loadLeadIntoView(${a.lead_id})" title="Abrir a ficha da empresa">${logoHtml(dominios[a.lead_id],empresa,'sm')}${esc(empresa)}</button>`;
-      const ics=a.type==='meeting'
-        ? `<button class="fu-btn" onclick="downloadIcs(${a.id})" title="Baixar convite de calendário (.ics)">Convite .ics</button>`
-        : '';
-      return `<tr class="fu-tr${isLate?' late':''}">
-        <td class="fu-td-check"><button class="fu-check" onclick="completeActivity(${a.id})" title="Concluir: marcar como resolvido e tirar da fila" aria-label="Concluir ${esc(kind)}"></button></td>
-        <td class="fu-td-task"><span class="fu-kind">${esc(kind)}</span>${a.notes?`<span class="fu-notes">${esc(a.notes)}</span>`:''}</td>
-        <td>${origem}</td>
-        <td class="fu-when${isLate?' late':''}">${KB_IC.data}${when}</td>
-        <td class="fu-td-act">${ics}</td>
-      </tr>`;
-    };
-    const secao=(titulo,lista,isLate)=>lista.length
-      ? `<tr class="fu-group"><td colspan="5">${titulo} <span>${lista.length}</span></td></tr>${lista.map(a=>row(a,isLate)).join('')}`
-      : '';
-    const tags=[
-      late?`<span class="fu-tag late">${late} atrasado${late>1?'s':''}</span>`:'',
-      today?`<span class="fu-tag today">${today} para hoje</span>`:'',
-      `<span class="fu-tag">${list.length} no total</span>`,
-    ].filter(Boolean).join('');
-    if(summary)summary.textContent=late?`${late} tarefa(s) em atraso`:'Fila em dia';
-    body.innerHTML=`<div class="panel">
-      <div class="fu-head">${tags}</div>
-      <div class="tbl-scroll"><table class="lead-tbl fu-tbl">
-        <thead><tr><th></th><th>Tarefa</th><th>Empresa ou negócio</th><th>Prazo</th><th></th></tr></thead>
-        <tbody>${secao('Atrasadas',grupos.late,true)}${secao('Hoje',grupos.today,false)}${secao('Amanhã',grupos.tomorrow,false)}${secao('Próximos dias',grupos.later,false)}</tbody>
-      </table></div>
-    </div>`;
-  }catch(e){if(e.message!=='not_authenticated')body.innerHTML='<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';}
-}
-
-async function completeActivity(id){
-  try{
-    await authFetch(`/api/activities/${id}`,{method:'PATCH',body:JSON.stringify({completed:true})});
-    loadFollowups();loadTodayFollowupsCount();
-  }catch(_){}
 }
 
 /* ══════ VIEW: ANÁLISE EM LOTE ══════
@@ -5759,13 +5704,6 @@ function esc(s){if(s==null)return'';return String(s).replace(/[&<>"']/g,c=>({'&'
 
 /* ══════ ATALHOS DE TECLADO ══════ */
 document.addEventListener('keydown',e=>{
-  if((e.metaKey||e.ctrlKey)&&e.key==='k'){
-    e.preventDefault();
-    // troca a view de forma síncrona para o foco funcionar (hashchange é assíncrono)
-    if(location.hash)history.replaceState(null,'',location.pathname);
-    showView('search');
-    document.getElementById('domain-input')?.focus();
-  }
   if(e.key==='Escape'){
     document.querySelectorAll('.modal-overlay.open').forEach(m=>m.classList.remove('open'));
   }
@@ -5806,8 +5744,8 @@ document.addEventListener('DOMContentLoaded',async()=>{
     _limparLoginPendente();
     const ok=await loadProfile();
     loadIntegrations();
+    if(ok&&!location.hash&&!_qDomain)history.replaceState(null,'','#inicio');
     applyRoute();
-    if(ok&&!location.hash&&!_qDomain)focusSearch();
   }else{
     updateNavUser();
     applyRoute();   // rota protegida sem sessão → volta pra busca e abre login
@@ -5847,7 +5785,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
       loadIntegrations();
       if(!wasLoggedIn){
         if(_pendingRoute){const r=_pendingRoute;_pendingRoute=null;location.hash=r;}
-        else{applyRoute();focusSearch();}
+        else nav('inicio');
       }
     }else{
       _profile=null;
