@@ -4,10 +4,11 @@ Métricas comerciais agregadas (proposta v3 §6) — o "Power BI interno".
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from models.database import get_db, utcnow, Lead, Activity, HIDDEN_LEAD_STATUSES
+from services.atividades import sem_negocio_encerrado
 from middleware.auth import get_current_user
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -34,6 +35,8 @@ def dashboard_metrics(
     calls_q = db.query(Activity).filter(
         Activity.user_id == user_id,
         Activity.type == "call",
+        # Ligação só agendada ainda não aconteceu.
+        or_(Activity.outcome.isnot(None), Activity.completed_at.isnot(None)),
         Activity.created_at >= cutoff,
     )
     ligacoes = calls_q.count()
@@ -47,7 +50,7 @@ def dashboard_metrics(
         .all()
     )
 
-    pendentes_q = db.query(Activity).filter(
+    pendentes_q = sem_negocio_encerrado(db.query(Activity)).filter(
         Activity.user_id == user_id,
         Activity.due_at.isnot(None),
         Activity.completed_at.is_(None),

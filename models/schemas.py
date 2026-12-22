@@ -2,6 +2,7 @@ from datetime import date, datetime, UTC
 from typing import Optional, List, Any, Dict, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
+from services.atividades import Prazo
 from services.phone_normalizer import normalize_input
 
 
@@ -204,13 +205,13 @@ class ActivityCreate(BaseModel):
     type: str                          # call | email | meeting | note | task
     outcome: Optional[str] = None      # para type=call
     notes: Optional[str] = None
-    due_at: Optional[datetime] = None  # para type=task/meeting manuais
-    meeting_at: Optional[datetime] = None  # quando outcome=meeting_scheduled
+    due_at: Optional[Prazo] = None  # para type=task/meeting manuais
+    meeting_at: Optional[Prazo] = None  # quando outcome=meeting_scheduled
 
 
 class ActivityUpdate(BaseModel):
     completed: Optional[bool] = None
-    due_at: Optional[datetime] = None
+    due_at: Optional[Prazo] = None
     notes: Optional[str] = None
 
 

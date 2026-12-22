@@ -8,14 +8,16 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from models.database import get_db, Lead, Activity
 from models.schemas import ActivityCreate, ActivityUpdate, ActivityOut, ActivityResponse
 from services.activity_rules import (
     apply_rules, build_ics, ACTIVITY_TYPES, CALL_OUTCOMES,
 )
+from routers.deals import negocio_para_editar
 from services import cadence
+from services.atividades import sem_negocio_encerrado
 from middleware.auth import get_current_user
 
 router = APIRouter(prefix="/api", tags=["activities"])
@@ -29,10 +31,10 @@ def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
 
 
 def _get_user_activity(db: Session, activity_id: int, user_id: str) -> Activity:
-    act = db.query(Activity).filter(
-        Activity.id == activity_id, Activity.user_id == user_id
-    ).first()
-    if not act:
+    act = db.query(Activity).filter(Activity.id == activity_id).first()
+    if act and act.deal_id:
+        negocio_para_editar(db, user_id, act.deal_id)
+    elif not act or act.user_id != user_id:
         raise HTTPException(status_code=404, detail="Atividade não encontrada.")
     return act
 
@@ -117,7 +119,8 @@ def pending_activities(
     """Fila do dia: follow-ups e reuniões em aberto, mais urgente primeiro."""
     user_id = current_user.get("sub")
     return (
-        db.query(Activity)
+        sem_negocio_encerrado(db.query(Activity))
+        .options(joinedload(Activity.deal))
         .filter(
             Activity.user_id == user_id,
             Activity.due_at.isnot(None),
@@ -182,7 +185,7 @@ def today_followups(
     user_id = current_user.get("sub")
     today_date = datetime.now(UTC).date()
     acts = (
-        db.query(Activity, Lead.domain, Lead.company_name)
+        sem_negocio_encerrado(db.query(Activity, Lead.domain, Lead.company_name))
         .outerjoin(Lead, Activity.lead_id == Lead.id)
         .filter(
             Activity.user_id == user_id,

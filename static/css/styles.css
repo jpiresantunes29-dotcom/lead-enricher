@@ -3128,6 +3128,9 @@ button.tier-badge:focus-visible,.tf-chip:focus-visible,.np-btn:focus-visible,.ag
 .deal-composer .deal-bar{margin:0}
 .deal-composer textarea{width:100%;padding:var(--space-2);resize:vertical}
 .deal-note{white-space:pre-wrap}
+.ag-sec .deal-events{list-style:none;padding:0 var(--space-4);margin:0}
+.ag-sec .deal-events li:first-child{border-top:0}
+.deal-events .deal-late{color:var(--err)}
 .deal-row-act{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex-shrink:0}
 .deal-dialog.largo{width:min(760px,calc(100vw - 32px))}
 .deal-dialog .deal-check{display:flex;align-items:center;gap:var(--space-2);margin-top:var(--space-2);color:var(--text)}

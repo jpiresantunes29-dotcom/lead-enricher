@@ -157,6 +157,10 @@ def confirm_request(db: Session, token: str) -> Optional[Tuple[str, int]]:
     row.token_expires_at = None
 
     removed = purge(db, row.kind, value) if value else 0
+    # O link só prova a posse do e-mail que o recebeu. Sem esta conferência,
+    # qualquer pessoa apagaria do cadastro das empresas o contato de outra.
+    if row.kind == "email" and row.requested_by_hash == row.value_hash:
+        removed += _limpar_contatos(db, value)
     # A partir daqui só o hash permanece — o dado em claro cumpriu seu papel.
     row.pending_value = None
     return row.kind, removed
@@ -221,6 +225,14 @@ def purge(db: Session, kind: str, value: str) -> int:
                 PersonPhone.person_id == person.id
             ).delete(synchronize_session=False)
     return removed
+
+
+def _limpar_contatos(db: Session, email: str) -> int:
+    """Tira o e-mail do cadastro de clientes e marca o descadastro."""
+    from models.database import Contact
+
+    return db.query(Contact).filter(Contact.email == normalize("email", email)).update(
+        {Contact.email: None, Contact.opted_out_at: utcnow()}, synchronize_session=False)
 
 
 def filter_contacts(db: Session, emails: List[str], phones: List[str],

@@ -986,6 +986,36 @@ class Stage(Base):
     )
 
 
+class Contact(Base):
+    """Uma pessoa com quem a organização fala, ligada ou não a uma empresa."""
+    __tablename__ = "contacts"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    owner_id = Column(String(36), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    email = Column(String(254))
+    phone_e164 = Column(String(20))
+    cpf = Column(String(11))
+    job_title = Column(String(120))
+    source = Column(String(60), nullable=False, default="manual")
+    legal_basis = Column(String(20), nullable=False, default="legitimate_interest")
+    opted_out_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    lead = orm_relationship("Lead")
+
+    __table_args__ = (
+        CheckConstraint("legal_basis IN ('consent','legitimate_interest')",
+                        name="ck_contacts_legal_basis"),
+        Index("ix_contacts_org_email", "org_id", "email"),
+        Index("ix_contacts_org_phone", "org_id", "phone_e164"),
+        Index("ix_contacts_org_cpf", "org_id", "cpf"),
+    )
+
+
 class Deal(Base):
     """Uma negociação com valor e desfecho. A mesma empresa pode ter várias."""
     __tablename__ = "deals"
@@ -995,6 +1025,7 @@ class Deal(Base):
     stage_id = Column(Integer, ForeignKey("stages.id", ondelete="RESTRICT"),
                       nullable=False, index=True)
     lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), index=True)
     owner_id = Column(String(36), nullable=False, index=True)
     title = Column(String(200), nullable=False)
     value_cents = Column(BigInteger, nullable=False, default=0)
@@ -1007,6 +1038,7 @@ class Deal(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     lead = orm_relationship("Lead")
+    contact = orm_relationship("Contact")
     stage = orm_relationship("Stage")
 
     __table_args__ = (
@@ -1031,7 +1063,7 @@ class DealEvent(Base):
 
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "c9e6a31d4f85"
+ALEMBIC_HEAD = "d4a1b7e90c26"
 
 
 def _stamp_alembic_head() -> None:
@@ -1061,6 +1093,15 @@ def _stamp_alembic_head() -> None:
                 text("INSERT INTO alembic_version (version_num) VALUES (:v)"),
                 {"v": ALEMBIC_HEAD},
             )
+
+
+def _revisao_do_banco():
+    from sqlalchemy import inspect, text
+
+    if not inspect(engine).has_table("alembic_version"):
+        return None
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
 
 
 def _proteger_tabelas() -> None:
@@ -1094,6 +1135,14 @@ def init_db():
     testes — onde criar do zero é mais rápido do que aplicar o histórico — e o
     carimbo mantém os dois mundos compatíveis.
     """
+    revisao = _revisao_do_banco()
+    if engine.dialect.name == "postgresql" and revisao not in (None, ALEMBIC_HEAD):
+        # Criar as tabelas aqui deixaria o banco pela metade e faria a migração
+        # falhar depois com "already exists".
+        logger.error("Banco na revisão %s, código na %s. Aplique as migrações; "
+                     "nada foi alterado.", revisao, ALEMBIC_HEAD)
+        _proteger_tabelas()
+        return
     Base.metadata.create_all(bind=engine)
     _sync_schema()
     _proteger_tabelas()

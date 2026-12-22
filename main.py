@@ -22,6 +22,7 @@ from middleware.auth import (
 from middleware.limites import LimitePadrao, limiter
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
+from routers import contacts as contacts_router
 from routers import deals as deals_router
 from routers import imports, sheet
 from routers import chat as chat_router
@@ -237,6 +238,7 @@ app.include_router(export.router)
 app.include_router(activities.router)
 app.include_router(cadence_router.router)
 app.include_router(deals_router.router)
+app.include_router(contacts_router.router)
 app.include_router(dashboard.router)
 app.include_router(integrations.router)
 app.include_router(chat_router.router)
