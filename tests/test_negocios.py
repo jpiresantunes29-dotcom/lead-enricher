@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from main import app
 from middleware.auth import get_current_user
 from models.database import Activity, Base, Deal, Lead, Member, Org, get_db
+from services.people import optout
 
 ANA = "ana-111"
 BIA = "bia-222"
@@ -275,7 +276,8 @@ def test_avisa_duplicado_e_deixa_confirmar(como, db):
     corpo = {"title": "Outro", "lead_id": lead}
     aviso = ana.post("/api/deals", json=corpo)
     assert aviso.status_code == 409
-    assert aviso.json()["detail"]["duplicate"]["id"] == primeiro["id"]
+    assert aviso.json()["detail"]["duplicates"] == [
+        {"kind": "deal", "id": primeiro["id"], "name": primeiro["title"]}]
     assert ana.post("/api/deals", json={**corpo, "allow_duplicate": True}).status_code == 201
     _criar(ana, title="Avulso")
     assert ana.post("/api/deals", json={"title": " avulso "}).status_code == 409
@@ -351,3 +353,42 @@ def test_entradas_que_derrubavam_o_servidor(como):
     assert ana.post(f"{url}/activities", json={"type": "note", "notes": "a\0b"}).status_code == 422
     assert ana.post(f"{url}/close", json={"status": "lost", "reason": "\0"}).status_code == 422
     assert ana.get("/api/deals?q=%00").status_code == 422
+
+
+# ── Empresa e pessoa criadas junto ───────────────────────────────────────────
+NOVOS = {"title": "Plano anual",
+         "new_company": {"name": "Ótica Exemplo", "domain": "https://www.otica.com.br/contato"},
+         "new_contact": {"name": "Carla Souza", "email": "carla@otica.com.br"}}
+
+
+def test_cria_empresa_e_pessoa_junto(como, db):
+    ana = como(ANA)
+    negocio = ana.post("/api/deals", json=NOVOS).json()
+    assert negocio["lead"]["domain"] == "otica.com.br"
+    pessoa = ana.get(f"/api/contacts/{negocio['contact']['id']}").json()
+    assert pessoa["lead"]["id"] == negocio["lead"]["id"]
+    assert ana.get(f"/api/leads/{negocio['lead']['id']}").status_code == 200
+
+    repetido = {"title": "Outro", "new_company": {"name": "otica exemplo"},
+                "new_contact": {"name": "CARLA SOUZA"}}
+    aviso = ana.post("/api/deals", json=repetido)
+    assert aviso.status_code == 409
+    assert [d["kind"] for d in aviso.json()["detail"]["duplicates"]] == ["company", "contact"]
+    assert db.query(Lead).count() == 1
+    assert ana.post("/api/deals", json={**repetido, "allow_duplicate": True}).status_code == 201
+    assert como(BIA).post("/api/deals", json=NOVOS).status_code == 201
+
+
+def test_recusa_cadastro_junto_invalido_sem_deixar_sobra(como, db):
+    ana = como(ANA)
+    lead = _lead(db, ANA)
+    antes = db.query(Lead).count()
+    for troca in ({"lead_id": lead}, {"new_company": {"name": " "}},
+                  {"new_company": {"name": "X", "domain": "sem ponto"}},
+                  {"new_contact": {"name": "Carla", "phone": "999"}}, {"stage_id": 9999}):
+        assert ana.post("/api/deals", json={**NOVOS, **troca}).status_code in (404, 422), troca
+    optout.register(db, "email", "carla@otica.com.br")
+    db.commit()
+    assert ana.post("/api/deals", json=NOVOS).status_code == 422
+    assert db.query(Lead).count() == antes
+    assert ana.get("/api/contacts").json()["total"] == 0

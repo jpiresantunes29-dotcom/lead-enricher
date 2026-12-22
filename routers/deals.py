@@ -3,17 +3,23 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from middleware.auth import get_current_user
 from models.database import (
-    Activity, Contact, Deal, DealEvent, Lead, Member, Org, Pipeline, Stage, get_db, utcnow,
+    Activity, Contact, Deal, DealEvent, Lead, Member, Org, Pipeline, Quote, QuoteItem, Stage, get_db, utcnow,
 )
 from models.schemas import ActivityOut
 from services.atividades import ano_razoavel
+from services.busca import contem
+from services.contatos import (
+    AVISO_BLOQUEIO, DadosDoContato, buscar_duplicado, esta_bloqueado, novo_contato, opcional,
+)
+from services.empresas import empresa_parecida, nova_empresa, validar_site
+from services.entrada import sem_nulo, texto
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -24,22 +30,8 @@ LIMITE_DO_QUADRO = 500
 
 
 # ── Entrada ──────────────────────────────────────────────────────────────────
-def sem_nulo(valor: str) -> str:
-    """O Postgres não guarda o caractere nulo e derrubaria a requisição."""
-    if "\0" in valor:
-        raise ValueError("contém um caractere inválido")
-    return valor
-
-
-def _texto(valor: str) -> str:
-    valor = " ".join(sem_nulo(valor).split())
-    if not valor:
-        raise ValueError("não pode ficar em branco")
-    return valor
-
-
-Titulo = Annotated[str, Field(max_length=200), AfterValidator(_texto)]
-Nome = Annotated[str, Field(max_length=120), AfterValidator(_texto)]
+Titulo = Annotated[str, Field(max_length=200), AfterValidator(texto)]
+Nome = Annotated[str, Field(max_length=120), AfterValidator(texto)]
 Motivo = Annotated[str, Field(max_length=300), AfterValidator(sem_nulo)]
 Centavos = Annotated[int, Field(ge=0, le=VALOR_MAXIMO)]
 
@@ -60,13 +52,26 @@ class PipelineUpdate(BaseModel):
     stages: List[StageIn] = Field(min_length=1, max_length=20)
 
 
+class NovaEmpresa(BaseModel):
+    name: Titulo
+    domain: Annotated[Optional[str], Field(max_length=300), opcional(validar_site)] = None
+
+
 class DealCreate(BaseModel):
     title: Titulo
     value_cents: Centavos = 0
     stage_id: Optional[int] = None
     lead_id: Optional[int] = None
     contact_id: Optional[int] = None
+    new_company: Optional[NovaEmpresa] = None
+    new_contact: Optional[DadosDoContato] = None
     allow_duplicate: bool = False
+
+    @model_validator(mode="after")
+    def _escolhe_ou_cria(self):
+        if (self.new_company and self.lead_id) or (self.new_contact and self.contact_id):
+            raise ValueError("escolha um cadastro existente ou crie um novo, não os dois")
+        return self
 
 
 class DealUpdate(BaseModel):
@@ -210,7 +215,10 @@ def _encerrar(db: Session, membro: Member, negocio: Deal, status: str,
 
 
 def _apagar(db: Session, ids: List[int]) -> None:
-    for coluna in (DealEvent.deal_id, Activity.deal_id, Deal.id):
+    # O SQLite não aplica a cascata: sem isto os orçamentos ficariam soltos.
+    db.query(QuoteItem).filter(QuoteItem.quote_id.in_(
+        db.query(Quote.id).filter(Quote.deal_id.in_(ids)))).delete(synchronize_session=False)
+    for coluna in (Quote.deal_id, DealEvent.deal_id, Activity.deal_id, Deal.id):
         db.query(coluna.class_).filter(coluna.in_(ids)).delete(synchronize_session=False)
 
 
@@ -369,7 +377,7 @@ def quadro(
             .filter(Deal.org_id == membro.org_id, Stage.pipeline_id == funil.id))
     if q.strip():
         termo = q.strip()
-        base = base.filter(or_(*(campo.icontains(termo, autoescape=True)
+        base = base.filter(or_(*(contem(campo, termo)
                                  for campo in (Deal.title, Lead.company_name, Lead.domain))))
     if min_cents is not None:
         base = base.filter(Deal.value_cents >= min_cents)
@@ -441,6 +449,24 @@ def _parecido(db: Session, membro: Member, body: DealCreate) -> Optional[Deal]:
                  if n.title.casefold() == nome), None)
 
 
+def _repetidos(db: Session, membro: Member, body: DealCreate) -> List[dict]:
+    """Devolve todos de uma vez: a pessoa confirma sabendo tudo o que se repete."""
+    achados = []
+    if body.new_company:
+        empresa = empresa_parecida(db, membro.user_id, body.new_company.name,
+                                   body.new_company.domain)
+        if empresa:
+            achados.append({"kind": "company", "id": empresa.id,
+                            "name": empresa.company_name or empresa.domain})
+    elif negocio := _parecido(db, membro, body):
+        achados.append({"kind": "deal", "id": negocio.id, "name": negocio.title})
+    if body.new_contact:
+        pessoa = buscar_duplicado(db, membro.org_id, body.new_contact.model_dump())
+        if pessoa:
+            achados.append({"kind": "contact", "id": pessoa.id, "name": pessoa.name})
+    return achados
+
+
 @router.post("/deals", status_code=201)
 def criar(body: DealCreate, db: Session = Depends(get_db),
           membro: Member = Depends(membro_atual)):
@@ -456,13 +482,26 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
     ).first():
         raise HTTPException(status_code=422, detail="Empresa não encontrada.")
     _exigir_contato(db, membro, body.contact_id)
-    if not body.allow_duplicate and (igual := _parecido(db, membro, body)):
+    if body.new_contact and esta_bloqueado(db, body.new_contact.email, body.new_contact.phone):
+        raise HTTPException(status_code=422, detail=AVISO_BLOQUEIO)
+    if not body.allow_duplicate and (iguais := _repetidos(db, membro, body)):
         raise HTTPException(status_code=409, detail={
-            "message": "Já existe um negócio aberto parecido.",
-            "duplicate": {"id": igual.id, "title": igual.title}})
+            "message": "Já existe cadastro parecido.", "duplicates": iguais})
 
+    # Tudo no mesmo commit: se o negócio falhar, não sobra empresa nem pessoa solta.
+    lead_id, contact_id = body.lead_id, body.contact_id
+    if body.new_company:
+        empresa = nova_empresa(membro.user_id, body.new_company.name, body.new_company.domain)
+        db.add(empresa)
+        db.flush()
+        lead_id = empresa.id
+    if body.new_contact:
+        pessoa = novo_contato(membro, body.new_contact, lead_id)
+        db.add(pessoa)
+        db.flush()
+        contact_id = pessoa.id
     negocio = Deal(org_id=membro.org_id, owner_id=membro.user_id, stage_id=etapa.id,
-                   lead_id=body.lead_id, contact_id=body.contact_id, title=body.title,
+                   lead_id=lead_id, contact_id=contact_id, title=body.title,
                    value_cents=body.value_cents)
     db.add(negocio)
     db.flush()

@@ -5,7 +5,7 @@ from datetime import datetime, UTC
 from dotenv import load_dotenv
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Text, ForeignKey, JSON,
-    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index,
+    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index, Date, Numeric,
 )
 from sqlalchemy.orm import declarative_base
 # Importado com outro nome porque `Lead.relationship` é uma coluna: dentro do
@@ -931,6 +931,9 @@ class Org(Base):
 
     id = Column(String(36), primary_key=True)
     name = Column(String(255), nullable=False)
+    #: Último número de orçamento usado. Contador próprio para que excluir um
+    #: rascunho não devolva o número dele a outro documento.
+    last_quote_number = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -1061,9 +1064,85 @@ class DealEvent(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+# ── Produtos e orçamentos ───────────────────────────────────────────────────
+
+class Product(Base):
+    """Item do catálogo da organização: produto ou serviço."""
+    __tablename__ = "products"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(200), nullable=False)
+    code = Column(String(60))
+    description = Column(Text)
+    kind = Column(String(10), nullable=False, default="product")   # product | service
+    unit = Column(String(20), nullable=False, default="un")
+    price_cents = Column(BigInteger, nullable=False, default=0)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "code", name="uq_product_org_code"),
+        CheckConstraint("kind IN ('product','service')", name="ck_products_kind"),
+        CheckConstraint("price_cents >= 0", name="ck_products_price"),
+    )
+
+
+class Quote(Base):
+    """Orçamento de um negócio. O total é calculado no servidor."""
+    __tablename__ = "quotes"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    number = Column(Integer, nullable=False)
+    status = Column(String(10), nullable=False, default="draft")
+    valid_until = Column(Date)
+    notes = Column(Text)
+    total_cents = Column(BigInteger, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    deal = orm_relationship("Deal")
+    items = orm_relationship("QuoteItem", order_by="QuoteItem.position",
+                             cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "number", name="uq_quote_org_number"),
+        CheckConstraint("status IN ('draft','sent','approved','rejected')",
+                        name="ck_quotes_status"),
+        CheckConstraint("total_cents >= 0", name="ck_quotes_total"),
+        Index("ix_quotes_org_status", "org_id", "status"),
+    )
+
+
+class QuoteItem(Base):
+    """Linha do orçamento, com nome e preço copiados do produto na hora."""
+    __tablename__ = "quote_items"
+
+    id = Column(Integer, primary_key=True)
+    quote_id = Column(Integer, ForeignKey("quotes.id", ondelete="CASCADE"),
+                      nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="SET NULL"), index=True)
+    position = Column(Integer, nullable=False)
+    description = Column(String(500), nullable=False)
+    unit = Column(String(20), nullable=False, default="un")
+    quantity = Column(Numeric(12, 3), nullable=False)
+    unit_cents = Column(BigInteger, nullable=False)
+    discount_pct = Column(Numeric(5, 2), nullable=False, default=0)
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_quote_items_quantity"),
+        CheckConstraint("unit_cents >= 0", name="ck_quote_items_unit"),
+        CheckConstraint("discount_pct BETWEEN 0 AND 100", name="ck_quote_items_discount"),
+    )
+
+
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "d4a1b7e90c26"
+ALEMBIC_HEAD = "e7b2c4a91d38"
 
 
 def _stamp_alembic_head() -> None:

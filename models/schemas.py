@@ -244,6 +244,36 @@ class ActivityOut(BaseModel):
         return v
 
 
+class ActivityLink(BaseModel):
+    id: int
+    name: Optional[str] = None
+    domain: Optional[str] = None
+
+
+class ActivityDealLink(BaseModel):
+    id: int
+    title: str
+
+
+class ActivityItem(BaseModel):
+    id: int
+    type: str
+    step: Optional[str] = None
+    outcome: Optional[str] = None
+    notes: Optional[str] = None
+    due_at: datetime
+    completed_at: Optional[datetime] = None
+    lead: Optional[ActivityLink] = None
+    deal: Optional[ActivityDealLink] = None
+
+
+class ActivityPage(BaseModel):
+    activities: List[ActivityItem]
+    total: int
+    page: int
+    per_page: int
+
+
 class ActivityResponse(BaseModel):
     success: bool
     message: str

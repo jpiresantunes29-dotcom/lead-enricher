@@ -2,22 +2,29 @@
 Camada de execução comercial (proposta v3 §5):
 registro de ligações com regras automáticas, follow-ups e convites .ics.
 """
+import csv
+import io
 from datetime import datetime, UTC, date
-from typing import List
+from typing import Annotated, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import func
+from pydantic import AfterValidator
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
-from models.database import get_db, Lead, Activity
-from models.schemas import ActivityCreate, ActivityUpdate, ActivityOut, ActivityResponse
+from models.database import get_db, Lead, Activity, Deal
+from models.schemas import (
+    ActivityCreate, ActivityUpdate, ActivityOut, ActivityPage, ActivityResponse,
+)
 from services.activity_rules import (
     apply_rules, build_ics, ACTIVITY_TYPES, CALL_OUTCOMES,
 )
-from routers.deals import negocio_para_editar
+from routers.deals import negocio_para_editar, sem_nulo, utc_na_saida
 from services import cadence
-from services.atividades import sem_negocio_encerrado
+from services.atividades import Prazo, sem_negocio_encerrado
+from services.busca import contem
+from services.exporter import _sanitize
 from middleware.auth import get_current_user
 
 router = APIRouter(prefix="/api", tags=["activities"])
@@ -128,6 +135,124 @@ def pending_activities(
         )
         .order_by(Activity.due_at.asc())
         .all()
+    )
+
+
+# ── Lista e calendário ───────────────────────────────────────────────────────
+TIPOS_DA_AGENDA = {"task": "Tarefa", "meeting": "Reunião", "call": "Ligação", "email": "E-mail"}
+LIMITE_DO_CSV = 5000
+
+
+def _com_fuso(data: datetime) -> datetime:
+    if data.utcoffset() is None:
+        raise ValueError("informe o fuso horário")
+    return data.astimezone(UTC)
+
+
+Instante = Annotated[Prazo, AfterValidator(_com_fuso)]
+
+
+def _filtros(
+    status: Literal["open", "done", "all"] = Query("open"),
+    type: Optional[Literal["task", "meeting", "call", "email"]] = Query(None),
+    start: Optional[Instante] = Query(None),
+    end: Optional[Instante] = Query(None),
+    q: Annotated[str, Query(max_length=200), AfterValidator(sem_nulo)] = "",
+) -> dict:
+    return {"status": status, "tipo": type, "start": start, "end": end, "q": q.strip()}
+
+
+def _consulta(db: Session, user_id: str, f: dict):
+    consulta = db.query(Activity).filter(
+        Activity.user_id == user_id, Activity.type != "note", Activity.due_at.isnot(None))
+    if f["status"] == "open":
+        consulta = sem_negocio_encerrado(consulta).filter(Activity.completed_at.is_(None))
+    elif f["status"] == "done":
+        consulta = consulta.filter(Activity.completed_at.isnot(None))
+    else:
+        consulta = consulta.filter(or_(
+            Activity.completed_at.isnot(None), Activity.deal_id.is_(None),
+            Activity.deal.has(Deal.status == "open")))
+    if f["tipo"]:
+        consulta = consulta.filter(Activity.type == f["tipo"])
+    if f["start"]:
+        consulta = consulta.filter(Activity.due_at >= f["start"])
+    if f["end"]:
+        consulta = consulta.filter(Activity.due_at < f["end"])
+    if f["q"]:
+        consulta = consulta.filter(or_(
+            contem(Activity.notes, f["q"]),
+            Activity.lead.has(or_(contem(Lead.company_name, f["q"]), contem(Lead.domain, f["q"]))),
+            Activity.deal.has(contem(Deal.title, f["q"]))))
+    return consulta
+
+
+def _ordenar(consulta, status: str):
+    """Abertas pelo prazo mais próximo; concluídas, da mais recente para trás."""
+    ordem = {
+        "open": (Activity.due_at.asc(),),
+        "done": (Activity.completed_at.desc(),),
+        "all": (Activity.completed_at.isnot(None), Activity.completed_at.desc(),
+                Activity.due_at.asc()),
+    }[status]
+    return (consulta.options(joinedload(Activity.lead), joinedload(Activity.deal))
+            .order_by(*ordem, Activity.id.asc()))
+
+
+def _item(a: Activity) -> dict:
+    return {
+        "id": a.id, "type": a.type, "step": a.step, "outcome": a.outcome, "notes": a.notes,
+        "due_at": utc_na_saida(a.due_at), "completed_at": utc_na_saida(a.completed_at),
+        "lead": {"id": a.lead.id, "name": a.lead.company_name or a.lead.domain,
+                 "domain": a.lead.domain} if a.lead else None,
+        "deal": {"id": a.deal.id, "title": a.deal.title} if a.deal else None,
+    }
+
+
+@router.get("/activities", response_model=ActivityPage)
+def list_activities(
+    filtros: dict = Depends(_filtros),
+    page: int = Query(1, ge=1, le=100000),
+    per_page: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    consulta = _consulta(db, current_user.get("sub"), filtros)
+    total = consulta.count()
+    linhas = (_ordenar(consulta, filtros["status"])
+              .offset((page - 1) * per_page).limit(per_page).all())
+    return {"activities": [_item(a) for a in linhas], "total": total,
+            "page": page, "per_page": per_page}
+
+
+@router.get("/activities/export.csv")
+def export_activities(
+    filtros: dict = Depends(_filtros),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    consulta = _consulta(db, current_user.get("sub"), filtros)
+    linhas = _ordenar(consulta, filtros["status"]).limit(LIMITE_DO_CSV).all()
+
+    def quando(data):
+        return utc_na_saida(data).astimezone(cadence.TZ).strftime("%d/%m/%Y %H:%M") if data else ""
+
+    saida = io.StringIO()
+    escritor = csv.writer(saida, delimiter=";")
+    escritor.writerow(["Data e hora", "Tipo", "Situação", "Concluída em", "Descrição",
+                       "Empresa", "Site", "Negócio"])
+    for a in linhas:
+        textos = [a.notes, a.lead and (a.lead.company_name or a.lead.domain),
+                  a.lead and a.lead.domain, a.deal and a.deal.title]
+        escritor.writerow([
+            quando(a.due_at), TIPOS_DA_AGENDA.get(a.type, a.type),
+            "Concluída" if a.completed_at else "Aberta", quando(a.completed_at),
+            *[_sanitize(t or "") for t in textos],
+        ])
+    return Response(
+        content=saida.getvalue().encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="atividades.csv"'},
     )
 
 
