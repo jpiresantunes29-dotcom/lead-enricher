@@ -30,6 +30,7 @@ from services.contatos import (
 from services.entrada import sem_nulo
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.exporter import _sanitize
+from services.filtros import aplicar_filtro, filtro_pedido
 from services.importar_contatos import CAMPOS_IMPORTADOS, importar, ler_planilha, sugerir_colunas
 from services.importer import MAX_FILE_BYTES, SpreadsheetError
 
@@ -133,11 +134,14 @@ def filtros_da_lista(
     opted_out: Optional[bool] = Query(None),
     tag_id: Optional[int] = Query(None),
     owner_id: Annotated[str, Query(max_length=36), AfterValidator(sem_nulo)] = "",
+    filtro_json: Optional[str] = Query(None, alias="filter", max_length=12000),
+    filter_id: Optional[int] = Query(None, ge=1, le=2 ** 31 - 1),
     sort: Literal["name", "recent"] = Query("name"),
 ) -> dict:
     return dict(q=q.strip(), lead_id=lead_id, no_company=no_company, has_email=has_email,
                 has_phone=has_phone, legal_basis=legal_basis, source=source.strip(),
-                opted_out=opted_out, tag_id=tag_id, owner_id=owner_id, sort=sort)
+                opted_out=opted_out, tag_id=tag_id, owner_id=owner_id, sort=sort,
+                filter=filtro_json, filter_id=filter_id)
 
 
 def consulta_de_contatos(db: Session, membro: Member, f: dict) -> Consulta:
@@ -160,7 +164,8 @@ def consulta_de_contatos(db: Session, membro: Member, f: dict) -> Consulta:
         consulta = consulta.filter(Contact.tags.any(Tag.id == f["tag_id"]))
     if f["owner_id"]:
         consulta = consulta.filter(Contact.owner_id == dono_do_filtro(membro, f["owner_id"]))
-    return consulta
+    filtro, f["warnings"] = filtro_pedido("contact", f["filter"], f["filter_id"], membro, db)
+    return aplicar_filtro(consulta, "contact", filtro, membro, db)
 
 
 def _ordenar(consulta, sort: str):
@@ -184,7 +189,7 @@ def listar(
                 .offset((page - 1) * per_page).limit(per_page).all())
     nomes = nomes_da_equipe(db, membro.org_id)
     return {"contacts": [_saida(db, c, nomes) for c in contatos], "total": total,
-            "page": page, "per_page": per_page}
+            "page": page, "per_page": per_page, "filter_warnings": filtros["warnings"]}
 
 
 @router.post("", status_code=201)

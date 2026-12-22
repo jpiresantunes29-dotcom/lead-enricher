@@ -3,7 +3,7 @@
    de tags.js: etiquetas, responsável e a confirmação das ações em lote. */
 
 const CONTACT_BASIS={legitimate_interest:'Interesse comercial legítimo',consent:'A pessoa autorizou'};
-const CONTACT_NOFILTER={q:'',opted_out:'',company:'',has_email:'',has_phone:'',legal_basis:'',source:'',tag:'',owner:'',sort:'name',page:1};
+const CONTACT_NOFILTER={q:'',opted_out:'',company:'',has_email:'',has_phone:'',legal_basis:'',source:'',tag:'',owner:'',adv:null,sort:'name',page:1};
 const CONTACT_FIELDS={name:'Nome',email:'E-mail',phone:'Telefone',cpf:'CPF',job_title:'Cargo',company:'Empresa (nome ou site)',source:'Origem'};
 let _contactFilter={...CONTACT_NOFILTER};
 let _contactList=null;
@@ -30,6 +30,7 @@ function contactParams(){
   for(const k of ['q','opted_out','has_email','has_phone','legal_basis','source'])if(f[k])p.set(k,f[k]);
   if(f.tag)p.set('tag_id',f.tag);
   if(f.owner)p.set('owner_id',f.owner);
+  filterQuery(p,f.adv?.definition,f.adv?.saved);
   if(f.company==='none')p.set('no_company','true');
   else if(f.company)p.set('lead_id',f.company);
   return p;
@@ -113,6 +114,7 @@ function renderContacts(){
         </div>
       </details>
     </form>
+    ${filterBar({adv:f.adv,entity:'contact',warnings:_contactList.filter_warnings,abrir:'openContactAdvanced()',tirar:'setContactAdvanced(null)'})}
     <div class="deal-bar contact-tools">
       <span role="status">${ativos?`${ativos} filtro${ativos>1?'s':''} ativo${ativos>1?'s':''}`:''}</span>
       ${ativos?'<button type="button" class="btn-link" onclick="clearContactFilter()">Limpar</button>':''}
@@ -136,9 +138,15 @@ function renderContacts(){
 function applyContactFilter(form){
   const novo={...CONTACT_NOFILTER};
   for(const k of Object.keys(novo))if(form.elements[k])novo[k]=form.elements[k].value.trim();
+  novo.adv=_contactFilter.adv;
   _contactFilter=novo;
   loadContacts();
 }
+function setContactAdvanced(definition,saved){
+  Object.assign(_contactFilter,{adv:definition?{definition,saved}:null,page:1});
+  return loadContacts();
+}
+const openContactAdvanced=()=>openFilterBuilder({entity:'contact',...(_contactFilter.adv||{}),onApply:setContactAdvanced});
 function clearContactFilter(){_contactFilter={...CONTACT_NOFILTER,sort:_contactFilter.sort};loadContacts();}
 function contactPage(n){_contactFilter.page=n;loadContacts();window.scrollTo({top:0});}
 

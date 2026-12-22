@@ -28,6 +28,7 @@ from routers import team as team_router
 from routers import home as home_router
 from routers import catalog as catalog_router
 from routers import custom_fields as custom_fields_router
+from routers import filters as filters_router
 from routers import products as products_router
 from routers import quotes as quotes_router
 from routers import reports as reports_router
@@ -250,6 +251,7 @@ app.include_router(contacts_router.router)
 app.include_router(tags_router.router)
 app.include_router(team_router.router)
 app.include_router(home_router.router)
+app.include_router(filters_router.router)
 app.include_router(products_router.router)
 app.include_router(custom_fields_router.router)
 app.include_router(catalog_router.router)
