@@ -461,7 +461,7 @@ const VIEW_META={
   },
   settings:{
     title:'Configurações',
-    sub:'Conta, integrações e extensão.',
+    sub:'Conta, equipe, cadastros e integrações.',
   },
 };
 
