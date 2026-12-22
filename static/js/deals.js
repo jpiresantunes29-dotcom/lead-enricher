@@ -45,14 +45,15 @@ async function funnelApi(url,method='GET',body){
   const invalido=Array.isArray(j?.detail)?j.detail[0]:null;
   if(invalido?.msg?.startsWith('Value error, ')){
     const msg=invalido.msg.slice(13);
-    throw _campoInvalido(invalido.loc.at(-1),msg[0].toUpperCase()+msg.slice(1)+'.');
+    throw _campoInvalido(invalido.loc.slice(1).join('.'),msg[0].toUpperCase()+msg.slice(1)+'.');
   }
   const erro=new Error(typeof j?.detail==='string'?j.detail
     :j?.detail?.message?j.detail.message
     :resp.status===429?'Muitas ações seguidas. Espere um minuto.'
     :'Não foi possível concluir. Tente de novo.');
   erro.status=resp.status;
-  erro.duplicate=j?.detail?.duplicate;
+  const d=j?.detail;
+  erro.duplicates=d?.duplicates||(d?.duplicate?[{kind:'contact',...d.duplicate}]:null);
   throw erro;
 }
 
@@ -166,23 +167,30 @@ function dealCard(n,stages){
 function dealToolbar(){
   const {pipeline,pipelines,can_configure}=_board,f=_dealFilter;
   const op=(v,t)=>`<option value="${v}"${f.attention===v?' selected':''}>${t}</option>`;
-  return `<div class="deal-bar">
-    <label>Funil<select onchange="setDealPipe(Number(this.value))">${pipelines.map(p=>
+  const extras=[f.min,f.max,f.attention].filter(Boolean).length;
+  return `<div class="deal-bar deal-barra">
+    <label><span class="sr-only">Funil</span><select onchange="setDealPipe(Number(this.value))">${pipelines.map(p=>
       `<option value="${p.id}"${p.id===pipeline.id?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
-    ${can_configure?`<button type="button" class="btn-outline" onclick="openPipelineForm()">Configurar funil</button>
-      <button type="button" class="btn-outline" onclick="openPipelineNew()">Novo funil</button>`:''}
+    <form role="search" onsubmit="event.preventDefault();applyDealFilter(this)">
+      <label class="deal-q"><span class="sr-only">Buscar negócio ou empresa</span><input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Buscar negócio ou empresa"></label>
+      <details class="menu-sys"><summary class="btn-outline">Filtros${extras?` <span class="nav-badge">${extras}</span>`:''}</summary>
+        <div class="menu-sys-corpo">
+          <label>Valor de<input name="min" inputmode="decimal" value="${esc(f.min)}" placeholder="0,00"></label>
+          <label>até<input name="max" inputmode="decimal" value="${esc(f.max)}" placeholder="sem limite"></label>
+          <label>Situação<select name="attention">${op('','Todas')}${op('overdue','Tarefa atrasada')}${op('no_task','Sem tarefa')}${op('stale','Parado na etapa')}</select></label>
+          <button type="submit" class="btn-primary">Aplicar</button>
+        </div></details>
+      ${Object.values(f).some(Boolean)?'<button type="button" class="btn-link" onclick="clearDealFilter()">Limpar filtros</button>':''}
+    </form>
     <div class="deal-views" role="group" aria-label="Modo de exibição">
       <button type="button" class="btn-outline" aria-pressed="${_dealView==='board'}" onclick="setDealView('board')">Quadro</button>
       <button type="button" class="btn-outline" aria-pressed="${_dealView==='list'}" onclick="setDealView('list')">Lista</button></div>
-  </div>
-  <form class="deal-bar" role="search" onsubmit="event.preventDefault();applyDealFilter(this)">
-    <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Negócio ou empresa"></label>
-    <label>Valor de<input name="min" inputmode="decimal" value="${esc(f.min)}" placeholder="0,00"></label>
-    <label>até<input name="max" inputmode="decimal" value="${esc(f.max)}" placeholder="sem limite"></label>
-    <label>Situação<select name="attention">${op('','Todas')}${op('overdue','Tarefa atrasada')}${op('no_task','Sem tarefa')}${op('stale','Parado na etapa')}</select></label>
-    <button type="submit" class="btn-outline">Filtrar</button>
-    ${Object.values(f).some(Boolean)?'<button type="button" class="btn-link" onclick="clearDealFilter()">Limpar filtros</button>':''}
-  </form>`;
+    ${can_configure?`<details class="menu-sys menu-sys--dir"><summary class="btn-outline">Opções</summary>
+      <div class="menu-sys-corpo">
+        <button type="button" class="sb-menu-item" onclick="openPipelineForm()">Configurar funil</button>
+        <button type="button" class="sb-menu-item" onclick="openPipelineNew()">Novo funil</button>
+      </div></details>`:''}
+  </div>`;
 }
 
 function dealBoard(){
@@ -262,8 +270,8 @@ function renderDeals(){
   }else corpo=_dealView==='list'?dealList():dealBoard();
   const oculto=totals[_dealStatus].count-deals.length;
   document.getElementById('negocios-body').innerHTML=
-    `${dealToolbar()}<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}</div>
-     ${_dealStatus==='open'&&totals.open.count?`<p class="view-note">Previsão de vendas: ${dealMoney(forecast_cents)} (cada valor vezes a chance da etapa).</p>`:''}
+    `${dealToolbar()}<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}
+      ${_dealStatus==='open'&&totals.open.count?`<span class="deal-prev" title="Cada valor multiplicado pela chance da etapa">Previsão de vendas <strong>${dealMoney(forecast_cents)}</strong></span>`:''}</div>
      ${oculto>0?`<p class="view-note">Mostrando os ${deals.length} mais recentes de ${totals[_dealStatus].count}. Use os filtros para ver os demais.</p>`:''}${corpo}`;
 }
 
@@ -463,6 +471,7 @@ function renderDeal(){
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
       <div class="deal-actions">${acoes}</div>
       ${n.can_edit?dealComposer():''}
+      ${typeof dealQuotesHtml==='function'?dealQuotesHtml(n):''}
       <h3>Tarefas</h3>${dealTasks(n)}
       <h3>Histórico</h3>
       <ol class="deal-events">${dealTimeline(n)}</ol>
@@ -482,6 +491,8 @@ async function closeDeal(status,reason){
 
 /* ══════ JANELAS ══════ */
 /* <dialog> nativo: prende o foco, fecha com Esc e devolve o foco a quem abriu. */
+const DEAL_DUP={deal:['Negócio aberto','negocio'],contact:['Pessoa','contato'],company:['Empresa','lead']};
+
 function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
   const dlg=document.getElementById('deal-dialog');
   dlg.classList.toggle('largo',!!largo);
@@ -502,10 +513,10 @@ function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
     catch(ex){
       if(ex.message==='not_authenticated'){dlg.close();return;}
       erro.textContent=ex.message;erro.hidden=false;
-      if(ex.duplicate){
-        erro.insertAdjacentHTML('beforeend',` <a class="btn-link" href="#${ex.duplicate.title?'negocio':'contato'}-${Number(ex.duplicate.id)}">Abrir “${esc(ex.duplicate.title||ex.duplicate.name)}”</a>
+      if(ex.duplicates){
+        erro.insertAdjacentHTML('beforeend',`<ul>${ex.duplicates.map(d=>`<li>${DEAL_DUP[d.kind][0]}: <a class="btn-link" href="#${DEAL_DUP[d.kind][1]}-${Number(d.id)}">${esc(d.name)}</a></li>`).join('')}</ul>
           <label class="deal-check"><input type="checkbox" name="allow">Cadastrar mesmo assim</label>`);
-        erro.querySelector('a').onclick=()=>dlg.close();
+        erro.querySelectorAll('a').forEach(a=>{a.onclick=()=>dlg.close();});
       }
       const c=ex.campo&&form.elements[ex.campo];
       if(c){c.closest('details')?.setAttribute('open','');c.setAttribute('aria-invalid','true');c.focus();}
@@ -526,23 +537,26 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
       <label>Valor (R$)<input name="value" inputmode="decimal" placeholder="0,00"
         value="${n?(n.value_cents/100).toLocaleString('pt-BR',{minimumFractionDigits:2}):''}"></label>
       ${n?'':lead?`<p>Empresa: <strong>${esc(lead.name)}</strong></p>`
-        :companyField(contact?.lead)}
-      ${personField(n?n.contact:contact)}`,
+        :`<div>${companyField(contact?.lead)}${newRecord('new_company','Cadastrar empresa nova','lead',[
+          ['name','Nome da empresa','maxlength="200"'],['domain','Site (opcional)','maxlength="300" placeholder="empresa.com.br"']])}</div>`}
+      <div>${personField(n?n.contact:contact)}${n||contact?'':newRecord('new_contact','Cadastrar pessoa nova','contact',[
+        ['name','Nome da pessoa','maxlength="200"'],['email','E-mail','type="email" maxlength="254"'],['phone','Telefone com DDD','type="tel" maxlength="40"']])}</div>`,
     enviar:async form=>{
       const title=form.elements.title.value.trim(),cents=parseMoney(form.elements.value.value);
       if(!title)throw _campoInvalido('title','Dê um nome ao negócio.');
       if(cents===null)throw _campoInvalido('value','Valor inválido. Use o formato 2.500,00.');
-      const contact_id=chosenPerson(form);
+      const new_company=readNewRecord(form,'new_company'),new_contact=readNewRecord(form,'new_contact');
+      const contact_id=new_contact?null:chosenPerson(form);
       if(n){
         await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,contact_id});
         await loadDeal(n.id,true);
         return;
       }
       const allow_duplicate=!!form.elements.allow?.checked;
-      const lead_id=lead?lead.id:Number(form.elements.lead.value)||null;
-      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,allow_duplicate,
+      const lead_id=lead?lead.id:new_company?null:Number(form.elements.lead.value)||null;
+      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,new_company,new_contact,allow_duplicate,
         stage_id:stageId||(!lead&&!contact&&_board?_board.pipeline.stages[0].id:null)});
-      if(lead||contact||_deal){nav('negocio-'+novo.id);return;}
+      if(lead||contact||_deal||location.hash!=='#negocios'){nav('negocio-'+novo.id);return;}
       _dealStatus='open';
       await loadDeals(true);
       dealNotice('Negócio criado.');

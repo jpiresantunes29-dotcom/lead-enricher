@@ -11,135 +11,31 @@
   <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/fonts/fonts.css?v=1" />
   <link rel="stylesheet" href="/static/css/tokens.css?v=2" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=51" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=53" />
+<link rel="stylesheet" href="/static/css/shell.css?v=4">
+<link rel="stylesheet" href="/static/css/contacts.css?v=1">
+<link rel="stylesheet" href="/static/css/reports.css?v=1">
+<link rel="stylesheet" href="/static/css/products.css?v=1">
 </head>
 <body class="app-body">
 
-<div class="app-shell">
-
-<!-- ══════════════════════════════════
-     SIDEBAR — cada item diz o que faz.
-     Colapsa para ícones em telas médias e vira
-     barra superior no mobile.
-════════════════════════════════════ -->
-<aside class="app-sidebar" aria-label="Navegação do app">
-
-  <a href="/" class="sb-logo" title="Voltar ao site">
-    <span class="sb-logo-mark" aria-hidden="true">L</span>
-    <span class="sb-logo-text">LeadEnricher</span>
-  </a>
-
-  <nav class="sb-nav" id="app-nav">
-    <p class="sb-group">Prospecção</p>
-    <button class="app-nav-btn" data-route="" onclick="nav('')" title="Analisar um domínio e gerar a ficha da empresa">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Nova análise</span>
-        <span class="nav-desc">Domínio → ficha completa</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="lote" onclick="nav('lote')" title="Analisar uma lista inteira de domínios de uma vez">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Análise em lote</span>
-        <span class="nav-desc">Lista ou CSV de domínios</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="import" onclick="nav('import')" title="Subir uma planilha .xlsx ou .csv com suas empresas">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Importar planilha</span>
-        <span class="nav-desc">.xlsx ou .csv de empresas</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="sheet" onclick="nav('sheet')" title="Suas linhas como na planilha original, com o que o sistema descobriu">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Planilha</span>
-        <span class="nav-desc">Suas colunas + as nossas</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="pipeline" onclick="nav('pipeline')" title="Acompanhar os leads por estágio de negociação">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="4" height="18" rx="1"/><rect x="10" y="3" width="4" height="12" rx="1"/><rect x="17" y="3" width="4" height="16" rx="1"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Pipeline</span>
-        <span class="nav-desc">Leads por estágio</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="negocios" onclick="nav('negocios')" title="Vendas em andamento, com valor e resultado">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54z"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Negócios</span>
-        <span class="nav-desc">Vendas por etapa</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="contatos" onclick="nav('contatos')" title="Pessoas com quem você negocia">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1"/><path d="M16 4a4 4 0 0 1 0 8"/><path d="M19 15a6 6 0 0 1 3 5v1"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Contatos</span>
-        <span class="nav-desc">Pessoas e telefones</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="agenda" onclick="nav('agenda')" title="Quem contatar hoje, com ligação, WhatsApp e e-mail a um clique">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Agenda</span>
-        <span class="nav-desc">Quem contatar hoje</span>
-      </span>
-      <span id="nav-today-count" class="nav-badge" style="display:none" title="Tarefas para hoje"></span>
-    </button>
-    <button class="app-nav-btn" data-route="followups" onclick="nav('followups')" title="Tarefas de retorno criadas a partir das ligações">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Follow-ups</span>
-        <span class="nav-desc">Todas as tarefas abertas</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="conversas" onclick="nav('conversas')" title="Conversas de WhatsApp com os leads: ver, assumir ou pausar">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Conversas</span>
-        <span class="nav-desc">WhatsApp com os leads</span>
-      </span>
-      <span id="nav-wa-count" class="nav-badge" style="display:none" title="Conversas esperando você responder"></span>
-    </button>
-
-    <p class="sb-group">IA</p>
-    <button class="app-nav-btn" data-route="chat" onclick="nav('chat')" title="Pergunte sobre o seu pipeline e cite leads com @">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Chat</span>
-        <span class="nav-desc">Pergunte sobre o pipeline</span>
-      </span>
-    </button>
-
-    <p class="sb-group">Análise</p>
-    <button class="app-nav-btn" data-route="dashboard" onclick="nav('dashboard')" title="Números de esforço e conversão do período">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Dashboard</span>
-        <span class="nav-desc">Taxas e funil</span>
-      </span>
-    </button>
-    <button class="app-nav-btn" data-route="history" onclick="nav('history')" title="Todas as empresas já analisadas, com exportação">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Histórico</span>
-        <span class="nav-desc">Empresas analisadas</span>
-      </span>
-    </button>
-
-    <p class="sb-group">Conta</p>
-    <button class="app-nav-btn" id="nav-btn-settings" data-route="settings" onclick="nav('settings')" title="Conta, webhook de CRM e extensão">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span class="nav-txt">
-        <span class="nav-lbl">Configurações</span>
-        <span class="nav-desc">Conta, CRM e extensão</span>
-      </span>
-    </button>
+<header class="sys-bar">
+  <div class="sys-ini">
+    <button type="button" class="sys-ic" id="menu-btn" aria-label="Menu" onclick="alternarMenu()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <a href="#inicio" class="sys-logo"><span aria-hidden="true">L</span><b>LeadEnricher</b></a>
+  </div>
+  <nav class="sys-areas" aria-label="Áreas">
+    <button type="button" data-route="inicio" onclick="irPara('inicio')">Início</button>
+    <button type="button" data-route="negocios" onclick="irPara('negocios')">Negócios</button>
+    <button type="button" data-route="contatos" onclick="irPara('contatos')">Contatos</button>
+    <button type="button" data-route="followups" onclick="irPara('followups')">Atividades</button>
+    <button type="button" data-route="conversas" onclick="irPara('conversas')">Conversas</button>
+    <button type="button" data-route="" onclick="irPara('')">Prospecção</button>
   </nav>
-
-  <div class="sb-bottom">
+  <div class="sys-fim">
+    <button type="button" class="sys-busca" onclick="abrirBusca()" aria-label="Buscar no sistema"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/></svg><span>Buscar</span><kbd>Ctrl K</kbd></button>
+    <button type="button" class="sys-criar" popovertarget="criar-menu" aria-label="Criar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Criar</span></button>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema claro/escuro" title="Alternar tema"><svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
     <!-- Pré-auth -->
     <div id="header-preauth" class="sb-auth">
       <p class="sb-auth-hint">Entre para salvar seus leads e usar o pipeline.</p>
@@ -172,6 +68,7 @@
           Guias e ajuda
         </a>
         <div class="sb-menu-sep" role="separator"></div>
+        <nav class="sb-menu-links" aria-label="Institucional"><a href="/termos">Termos</a><a href="/privacidade">Privacidade</a><a href="/seguranca">Segurança</a><a href="/remover-meus-dados">Remover meus dados</a></nav>
         <button type="button" class="sb-menu-item danger" role="menuitem" onclick="closeAcctMenu();signOut()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
           Sair
@@ -188,6 +85,23 @@
       </button>
     </div>
   </div>
+</header>
+<div class="criar-menu" id="criar-menu" popover></div>
+<dialog class="busca" id="busca" aria-label="Buscar no sistema" onkeydown="teclaDaBusca(event)" onclick="if(event.target===this)this.close()">
+  <input type="search" maxlength="200" autofocus autocomplete="off" placeholder="Buscar negócio, pessoa ou empresa" aria-label="Buscar negócio, pessoa ou empresa" oninput="digitarBusca(this)">
+  <div id="busca-lista" role="status"><p>Digite pelo menos 2 letras do nome, e-mail ou site.</p></div>
+</dialog>
+
+<div class="app-shell">
+
+<!-- ══════════════════════════════════
+     SIDEBAR — cada item diz o que faz.
+     Colapsa para ícones em telas médias e vira
+     barra superior no mobile.
+════════════════════════════════════ -->
+<aside class="app-sidebar" aria-label="Menu do sistema">
+  <nav class="sb-nav" id="app-nav"></nav>
+  <div id="nav-ajustes"></div>
 </aside>
 
 <!-- ══════════════════════════════════
@@ -241,7 +155,7 @@
       </div>
 
       <div class="tb-slot" data-slot="followups">
-        <span class="tb-hint" id="fu-summary"></span>
+        <button type="button" class="btn-outline" onclick="openActivityForm()">Nova atividade</button>
       </div>
 
       <div class="tb-slot" data-slot="agenda">
@@ -251,17 +165,34 @@
       </div>
 
       <!-- Ação primária: disponível em qualquer tela, menos na própria busca -->
-      <button class="btn-primary tb-new" id="tb-new-btn" onclick="nav('');focusSearch()" title="Analisar um novo domínio">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        Nova análise
-      </button>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema claro/escuro" title="Alternar tema"><svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
     </div>
   </header>
 
 <main class="app-main">
 
   <!-- ── VIEW: NOVA ANÁLISE (padrão) ── -->
+  <!-- ── VIEW: INÍCIO ── -->
+  <section class="view view--wide" id="view-inicio">
+    <p class="deal-notice" role="status" hidden></p>
+    <div id="inicio-body"></div>
+  </section>
+
+  <!-- ── VIEW: ORÇAMENTOS E PRODUTOS ── -->
+  <section class="view view--wide" id="view-orcamentos">
+    <p class="deal-notice" role="status" hidden></p>
+    <div id="orcamentos-body"></div>
+  </section>
+  <section class="view view--wide" id="view-produtos">
+    <p class="deal-notice" role="status" hidden></p>
+    <div id="produtos-body"></div>
+  </section>
+
+  <!-- ── VIEW: RELATÓRIOS DE VENDAS ── -->
+  <section class="view view--wide" id="view-relatorios">
+    <p class="deal-notice" role="status" hidden></p>
+    <div id="relatorios-body"></div>
+  </section>
+
   <section class="view active" id="view-search">
 
     <!-- A busca é a função principal: centralizada, larga e com o foco nela.
@@ -427,8 +358,9 @@
     <div id="agenda-body"></div>
   </section>
 
-  <!-- ── VIEW: FOLLOW-UPS ── -->
-  <section class="view" id="view-followups">
+  <!-- ── VIEW: ATIVIDADES (lista e calendário) ── -->
+  <section class="view view--wide" id="view-followups">
+    <p class="deal-notice" role="status" hidden></p>
     <div id="followups-body"></div>
   </section>
 
@@ -462,16 +394,6 @@
 
 </main>
 
-<footer class="app-footer">
-  <span>LeadEnricher © 2026</span>
-  <nav class="app-footer-links" aria-label="Institucional">
-    <a href="/guias">Guias</a>
-    <a href="/termos">Termos de Uso</a>
-    <a href="/privacidade">Privacidade</a>
-    <a href="/seguranca">Segurança</a>
-    <a href="/remover-meus-dados">Remover meus dados</a>
-  </nav>
-</footer>
 </div><!-- /.app-content -->
 </div><!-- /.app-shell -->
 
@@ -577,11 +499,15 @@
    de sessão de todo mundo que abre o app. #}
 <script src="/static/vendor/supabase.js?v=2.112.0"></script>
 <script src="/static/js/theme.js?v=1"></script>
-<script src="/static/js/app.js?v=49"></script>
+<script src="/static/js/app.js?v=52"></script>
 {# Grade da planilha: vive em arquivo próprio porque é o único trecho do app
    com edição célula a célula e teclado próprio. #}
 <script src="/static/js/sheet.js?v=25"></script>
-<script src="/static/js/deals.js?v=3"></script>
-<script src="/static/js/contacts.js?v=1"></script>
+<script src="/static/js/deals.js?v=5"></script>
+<script src="/static/js/contacts.js?v=3"></script>
+<script src="/static/js/activities.js?v=2"></script>
+<script src="/static/js/products.js?v=1"></script>
+<script src="/static/js/reports.js?v=1"></script>
+<script src="/static/js/shell.js?v=3"></script>
 </body>
 </html>

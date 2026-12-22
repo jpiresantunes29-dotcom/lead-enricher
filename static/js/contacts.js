@@ -2,7 +2,13 @@
    Usa de deals.js: funnelApi, dealDialog, dealNotice, dealFail e openDealForm. */
 
 const CONTACT_BASIS={legitimate_interest:'Interesse comercial legítimo',consent:'A pessoa autorizou'};
-let _contactFilter={q:'',opted_out:'',page:1};
+const CONTACT_NOFILTER={q:'',opted_out:'',company:'',has_email:'',has_phone:'',legal_basis:'',source:'',sort:'name',page:1};
+const CONTACT_FIELDS={name:'Nome',email:'E-mail',phone:'Telefone',cpf:'CPF',job_title:'Cargo',company:'Empresa (nome ou site)',source:'Origem'};
+let _contactFilter={...CONTACT_NOFILTER};
+let _contactList=null;
+let _contactCompanies=null;
+let _contactMore=false;
+const _contactSel=new Set();
 let _contact=null;
 let _contactsCarga=0;
 
@@ -18,40 +24,99 @@ const contactCpf=cpf=>(cpf||'').replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/,'$1.$2.
 const _contactSkeleton='<div aria-hidden="true"><div class="deal-skel curto"></div><div class="deal-skel"></div><div class="deal-skel"></div></div><p class="sr-only" role="status">Carregando contatos…</p>';
 
 /* ══════ LISTA ══════ */
+function contactParams(){
+  const f=_contactFilter,p=new URLSearchParams({sort:f.sort});
+  for(const k of ['q','opted_out','has_email','has_phone','legal_basis','source'])if(f[k])p.set(k,f[k]);
+  if(f.company==='none')p.set('no_company','true');
+  else if(f.company)p.set('lead_id',f.company);
+  return p;
+}
+const contactActive=()=>Object.keys(CONTACT_NOFILTER).filter(k=>k!=='page'&&k!=='sort'&&_contactFilter[k]).length;
+
 async function loadContacts(silencioso=false){
   const carga=++_contactsCarga,body=document.getElementById('contatos-body');
   _contact=null;
+  _contactSel.clear();
   if(!silencioso){dealNotice('');body.innerHTML=_contactSkeleton;}
-  const f=_contactFilter,p=new URLSearchParams({page:f.page});
-  if(f.q)p.set('q',f.q);
-  if(f.opted_out)p.set('opted_out',f.opted_out);
+  const p=contactParams();
+  p.set('page',_contactFilter.page);
   try{
     const dados=await contactApi('?'+p);
     if(carga!==_contactsCarga)return;
-    if(!dados.contacts.length&&f.page>1){f.page=1;loadContacts(silencioso);return;}
-    renderContacts(dados);
+    if(!dados.contacts.length&&_contactFilter.page>1){_contactFilter.page=1;loadContacts(silencioso);return;}
+    _contactList=dados;
+    renderContacts();
+    loadContactCompanies();
   }catch(e){
     if(carga!==_contactsCarga||e.message==='not_authenticated')return;
     body.innerHTML=_dealErro(e.message,'loadContacts()');
   }
 }
 
-function renderContacts({contacts,total,page,per_page}){
-  const f=_contactFilter,filtrado=f.q||f.opted_out,paginas=Math.ceil(total/per_page);
-  const opcao=(v,t)=>`<option value="${v}" ${f.opted_out===v?'selected':''}>${t}</option>`;
-  const vazio=filtrado
+async function loadContactCompanies(){
+  try{
+    const resp=await authFetch('/api/leads?per_page=100');
+    if(!resp.ok)return;
+    _contactCompanies=(await resp.json()).map(l=>({id:String(l.id),name:l.company_name||l.domain}));
+  }catch(_){return;/* o filtro continua com "todas" e "sem empresa" */}
+  const sel=document.querySelector('#contatos-body select[name=company]');
+  if(sel)sel.innerHTML=contactCompanyOptions();
+}
+
+function contactCompanyOptions(){
+  const atual=_contactFilter.company,lista=[{id:'',name:'Todas'},{id:'none',name:'Sem empresa'},...(_contactCompanies||[])];
+  if(atual&&!lista.some(e=>e.id===atual))lista.push({id:atual,name:'Empresa escolhida'});
+  return lista.map(e=>`<option value="${esc(e.id)}" ${e.id===atual?'selected':''}>${esc(e.name)}</option>`).join('');
+}
+
+function renderContacts(){
+  const {contacts,total,page,per_page}=_contactList;
+  const f=_contactFilter,ativos=contactActive(),paginas=Math.ceil(total/per_page),n=_contactSel.size;
+  const sel=(nome,rotulo,opcoes)=>`<label>${rotulo}<select name="${nome}">${opcoes.map(([v,t])=>
+    `<option value="${v}" ${f[nome]===v?'selected':''}>${t}</option>`).join('')}</select></label>`;
+  const temOuNao=[['','Tanto faz'],['true','Com'],['false','Sem']];
+  const vazio=ativos
     ?'<div class="panel"><div class="muted-box">Ninguém encontrado com esses filtros. <button type="button" class="empty-cta" onclick="clearContactFilter()">Limpar filtros</button></div></div>'
-    :'<div class="panel"><div class="muted-box">Cadastre as pessoas com quem você negocia e ligue cada uma a uma empresa. <button type="button" class="empty-cta" onclick="openContactForm()">Cadastrar pessoa</button></div></div>';
+    :`<div class="panel"><div class="muted-box">Cadastre as pessoas com quem você negocia e ligue cada uma a uma empresa.
+      <div class="contact-empty"><button type="button" class="empty-cta" onclick="openContactForm()">Cadastrar pessoa</button>
+      <button type="button" class="btn-outline" onclick="openContactImport()">Importar planilha</button></div></div></div>`;
+  const lote=n?`<div class="deal-bar deal-bulk" role="group" aria-label="Ações nas pessoas marcadas"><strong>${n} selecionada${n>1?'s':''}</strong>
+      <button type="button" class="btn-outline" onclick="openContactBulk('set_company')">Ligar a uma empresa</button>
+      <button type="button" class="btn-outline" onclick="openContactBulk('clear_company')">Tirar da empresa</button>
+      <button type="button" class="btn-outline" onclick="openContactBulk('set_source')">Mudar origem</button>
+      <button type="button" class="btn-outline" onclick="openContactBulk('opt_out')">Não quer contato</button>
+      <button type="button" class="btn-outline deal-danger" onclick="openContactBulk('delete')">Excluir</button></div>`:'';
   document.getElementById('contatos-body').innerHTML=`
-    <form class="deal-bar" role="search" onsubmit="event.preventDefault();applyContactFilter(this)">
-      <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Nome, e-mail, cargo, telefone ou CPF"></label>
-      <label>Situação<select name="opted_out" onchange="this.form.requestSubmit()">${opcao('','Todas')}${opcao('false','Pode contatar')}${opcao('true','Não quer contato')}</select></label>
-      <button type="submit" class="btn-outline">Buscar</button>
-      ${filtrado?'<button type="button" class="btn-link" onclick="clearContactFilter()">Limpar</button>':''}
+    <form class="contact-filters" role="search" onsubmit="event.preventDefault();applyContactFilter(this)">
+      <div class="deal-bar">
+        <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Nome, e-mail, cargo, telefone ou CPF"></label>
+        ${sel('opted_out','Situação',[['','Todas'],['false','Pode contatar'],['true','Não quer contato']])}
+        ${sel('sort','Ordenar por',[['name','Nome'],['recent','Mais recentes']])}
+        <button type="submit" class="btn-outline">Buscar</button>
+      </div>
+      <details class="contact-more" ${_contactMore?'open':''} ontoggle="_contactMore=this.open"><summary>Mais filtros</summary>
+        <div class="deal-bar">
+          <label>Empresa<select name="company">${contactCompanyOptions()}</select></label>
+          ${sel('has_email','E-mail',temOuNao)}
+          ${sel('has_phone','Telefone',temOuNao)}
+          ${sel('legal_basis','Motivo do contato',[['','Todos'],...Object.entries(CONTACT_BASIS)])}
+          <label>Origem<input name="source" maxlength="60" value="${esc(f.source)}" placeholder="Ex.: feira"></label>
+          <button type="submit" class="btn-outline">Aplicar</button>
+        </div>
+      </details>
     </form>
+    <div class="deal-bar contact-tools">
+      <span role="status">${ativos?`${ativos} filtro${ativos>1?'s':''} ativo${ativos>1?'s':''}`:''}</span>
+      ${ativos?'<button type="button" class="btn-link" onclick="clearContactFilter()">Limpar</button>':''}
+      <button type="button" class="btn-outline contact-first-tool" onclick="openContactImport()">Importar</button>
+      <button type="button" class="btn-outline" ${total?'':'disabled'} onclick="openContactExport()">Exportar</button>
+    </div>
+    ${lote}
     ${contacts.length?`<div class="panel tbl-scroll" tabindex="0" role="region" aria-label="Lista de contatos"><table class="lead-tbl contact-tbl">
-      <thead><tr><th>Nome</th><th>Empresa</th><th>E-mail</th><th>Telefone</th></tr></thead>
-      <tbody>${contacts.map(c=>`<tr><td><a class="btn-link" href="#contato-${c.id}">${esc(c.name)}</a>
+      <thead><tr><th class="contact-pick"><label><input type="checkbox" aria-label="Selecionar página" ${n===contacts.length?'checked':''} onchange="toggleContact(null,this.checked)"></label></th>
+        <th>Nome</th><th>Empresa</th><th>E-mail</th><th>Telefone</th></tr></thead>
+      <tbody>${contacts.map(c=>`<tr><td class="contact-pick"><label><input type="checkbox" data-sel="${c.id}" aria-label="Selecionar ${esc(c.name)}" ${_contactSel.has(c.id)?'checked':''} onchange="toggleContact(${c.id},this.checked)"></label></td>
+        <td><a class="btn-link" href="#contato-${c.id}">${esc(c.name)}</a>
           ${c.job_title?`<br><small>${esc(c.job_title)}</small>`:''}${c.opted_out_at?'<br><span class="deal-flag alerta">Não quer contato</span>':''}</td>
         <td>${esc(c.lead?.name||'')}</td><td>${esc(c.email||'')}</td><td class="contact-tel">${esc(contactPhone(c.phone))}</td></tr>`).join('')}</tbody></table></div>
       <div class="deal-bar contact-pages"><span>${total} ${total===1?'pessoa':'pessoas'}</span>${paginas>1?`
@@ -61,11 +126,159 @@ function renderContacts({contacts,total,page,per_page}){
 }
 
 function applyContactFilter(form){
-  _contactFilter={q:form.elements.q.value.trim(),opted_out:form.elements.opted_out.value,page:1};
+  const novo={...CONTACT_NOFILTER};
+  for(const k of Object.keys(novo))if(form.elements[k])novo[k]=form.elements[k].value.trim();
+  _contactFilter=novo;
   loadContacts();
 }
-function clearContactFilter(){_contactFilter={q:'',opted_out:'',page:1};loadContacts();}
+function clearContactFilter(){_contactFilter={...CONTACT_NOFILTER,sort:_contactFilter.sort};loadContacts();}
 function contactPage(n){_contactFilter.page=n;loadContacts();window.scrollTo({top:0});}
+
+/* ══════ LOTE ══════ */
+function toggleContact(id,marcado){
+  const ids=id===null?_contactList.contacts.map(c=>c.id):[id];
+  ids.forEach(i=>marcado?_contactSel.add(i):_contactSel.delete(i));
+  renderContacts();
+  document.querySelector(id===null?'.contact-tbl thead input':`.contact-tbl [data-sel="${id}"]`)?.focus();
+}
+
+const CONTACT_BULK={
+  set_company:['Ligar a uma empresa','Ligar'],clear_company:['Tirar da empresa','Tirar'],
+  set_source:['Mudar origem','Salvar'],opt_out:['Registrar que não quer contato','Registrar'],delete:['Excluir','Excluir'],
+};
+
+function openContactBulk(action){
+  const ids=[..._contactSel],n=ids.length,[titulo,acao]=CONTACT_BULK[action];
+  const alvo=`${n} pessoa${n>1?'s':''}`;
+  const campos={
+    set_company:companyField(null),
+    set_source:'<label>Nova origem<input name="source" maxlength="60" autocomplete="off" autofocus placeholder="Ex.: indicação, feira, site"></label>',
+    delete:`<p>Os dados de ${alvo} serão apagados. Os negócios continuam, sem a pessoa. Não dá para desfazer.</p>`,
+    opt_out:'<p>Os botões de ligar, WhatsApp e e-mail somem da ficha. O cadastro e os negócios continuam.</p>',
+  }[action]||`<p>A ação vale para ${alvo}.</p>`;
+  dealDialog({
+    titulo:`${titulo}: ${alvo}`,acao,campos,perigo:action==='delete',
+    enviar:async form=>{
+      const corpo={ids,action};
+      if(action==='set_company'){
+        corpo.lead_id=Number(form.elements.lead.value)||null;
+        if(!corpo.lead_id)throw _campoInvalido('lead','Escolha a empresa.');
+      }
+      if(action==='set_source'){
+        corpo.source=form.elements.source.value.trim();
+        if(!corpo.source)throw _campoInvalido('source','Informe a origem.');
+      }
+      const r=await contactApi('/bulk','POST',corpo);
+      await loadContacts(true);
+      dealNotice(`${r.done} pessoa(s) alterada(s).`+(r.skipped?` ${r.skipped} ficaram como estavam: só o responsável pode mudar.`:''),r.skipped>0);
+    },
+  });
+  if(action==='set_company')loadCompanies();
+}
+
+/* ══════ EXPORTAR ══════ */
+function openContactExport(){
+  const total=_contactList.total;
+  dealDialog({
+    titulo:'Exportar contatos',acao:'Baixar planilha',
+    campos:`<p>${contactActive()?'Vão as pessoas dos filtros atuais':'Vão todas as pessoas'} (${total}).${total>5000?' O arquivo leva as primeiras 5000.':''}</p>
+      <label class="deal-check"><input type="checkbox" name="cpf">Incluir CPF</label>
+      <p class="contact-warn">CPF é dado pessoal. Só inclua se precisar, e guarde o arquivo com cuidado.</p>`,
+    enviar:async form=>{
+      const p=contactParams();
+      if(form.elements.cpf.checked)p.set('include_cpf','true');
+      const resp=await authFetch('/api/contacts/export.csv?'+p);
+      if(!resp.ok)throw new Error(resp.status===429?'Muitas ações seguidas. Espere um minuto.':'Não foi possível exportar. Tente de novo.');
+      const url=URL.createObjectURL(await resp.blob()),a=document.createElement('a');
+      a.href=url;a.download='contatos.csv';
+      document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    },
+  });
+}
+
+/* ══════ IMPORTAR ══════ */
+/* FormData precisa definir o próprio Content-Type, e o authFetch impõe o de JSON. */
+async function contactUpload(passo,corpo){
+  const token=await getToken();
+  if(!token){openAuthModal();throw new Error('not_authenticated');}
+  let resp;
+  try{
+    resp=await fetch('/api/contacts/import/'+passo,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:corpo});
+  }catch(_){throw new Error('Sem conexão. Tente de novo.');}
+  const j=await resp.json().catch(()=>null);
+  if(resp.ok&&j)return j;
+  throw new Error(typeof j?.detail==='string'?j.detail
+    :resp.status===429?'Muitas ações seguidas. Espere um minuto.'
+    :resp.status===413?'Arquivo grande demais. Divida em partes menores.'
+    :'Não foi possível importar. Tente de novo.');
+}
+
+/* O dialog fecha depois de cada envio, então o passo seguinte abre no próximo ciclo. */
+const contactNextStep=passo=>{
+  const dlg=document.getElementById('deal-dialog');
+  if(dlg.open)setTimeout(passo);
+};
+
+function openContactImport(){
+  dealDialog({
+    titulo:'Importar contatos: arquivo',acao:'Ler arquivo',largo:true,
+    campos:`<p>Envie um arquivo .csv ou .xlsx com até 5000 linhas e uma linha de títulos. O arquivo não fica guardado.</p>
+      <label>Arquivo<input name="file" type="file" accept=".csv,.xlsx,.xlsm,.tsv,.txt" autofocus></label>`,
+    enviar:async form=>{
+      const arquivo=form.elements.file.files[0];
+      if(!arquivo)throw _campoInvalido('file','Escolha um arquivo.');
+      const corpo=new FormData();
+      corpo.append('file',arquivo,arquivo.name);
+      const previa=await contactUpload('preview',corpo);
+      contactNextStep(()=>openContactMapping(arquivo,previa));
+    },
+  });
+}
+
+function openContactMapping(arquivo,previa){
+  const {columns,mapping,rows,total}=previa;
+  const campo=([chave,rotulo])=>`<label>${rotulo}<select name="${chave}"><option value="">${chave==='name'?'Escolha a coluna':'Não importar'}</option>${
+    columns.map((c,i)=>`<option value="${i}" ${mapping[chave]===i?'selected':''}>${esc(c)}</option>`).join('')}</select></label>`;
+  dealDialog({
+    titulo:'Importar contatos: conferir colunas',acao:'Importar',largo:true,
+    campos:`<p>${total} linha(s) em ${esc(arquivo.name)}. Confira de onde vem cada dado.</p>
+      <div class="contact-map">${Object.entries(CONTACT_FIELDS).map(campo).join('')}</div>
+      <div class="contact-preview tbl-scroll" tabindex="0" role="region" aria-label="Primeiras linhas do arquivo"><table class="lead-tbl">
+        <thead><tr>${columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="contact-map">
+        <label>Motivo do contato (LGPD)<select name="legal_basis">${Object.entries(CONTACT_BASIS).map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}</select></label>
+        <label>Pessoas repetidas<select name="duplicates"><option value="skip">Pular</option><option value="create">Cadastrar mesmo assim</option></select></label>
+      </div>`,
+    enviar:async form=>{
+      const escolhas={};
+      for(const chave of Object.keys(CONTACT_FIELDS))if(form.elements[chave].value!=='')escolhas[chave]=Number(form.elements[chave].value);
+      if(!('name' in escolhas))throw _campoInvalido('name','Escolha a coluna do nome.');
+      const corpo=new FormData();
+      corpo.append('file',arquivo,arquivo.name);
+      corpo.append('mapping',JSON.stringify(escolhas));
+      corpo.append('legal_basis',form.elements.legal_basis.value);
+      corpo.append('duplicates',form.elements.duplicates.value);
+      const r=await contactUpload('commit',corpo);
+      _contactFilter={...CONTACT_NOFILTER,sort:'recent'};
+      loadContacts(true);
+      contactNextStep(()=>openContactResult(r));
+    },
+  });
+}
+
+function openContactResult({created,skipped,errors,company_not_found}){
+  dealDialog({
+    titulo:'Importar contatos: resultado',acao:'Concluir',largo:true,
+    campos:`<p><strong>${created}</strong> cadastrada(s), <strong>${skipped}</strong> repetida(s) pulada(s), <strong>${errors.length}</strong> com erro.</p>
+      ${company_not_found?`<p>${company_not_found} pessoa(s) ficaram sem empresa, porque a empresa da planilha ainda não está cadastrada.</p>`:''}
+      ${errors.length?`<p>Corrija estas linhas e importe de novo. As repetidas serão puladas.</p>
+      <ul class="contact-errors" tabindex="0" aria-label="Linhas com erro">${errors.map(e=>`<li><strong>Linha ${Number(e.row)}</strong> ${esc(e.message)}</li>`).join('')}</ul>`:''}`,
+    enviar:async()=>{},
+  });
+  document.querySelector('#deal-dialog [data-cancelar]').hidden=true;
+}
 
 /* ══════ FICHA ══════ */
 async function loadContact(id,silencioso=false){
@@ -193,6 +406,28 @@ async function loadCompanies(){
     sel.insertAdjacentHTML('beforeend',(await resp.json()).filter(l=>!tem.has(String(l.id))).map(l=>
       `<option value="${l.id}">${esc(l.company_name||l.domain)}</option>`).join(''));
   }catch(_){sel.options[0].textContent='Não foi possível listar as empresas';}
+}
+
+/* Caixa "cadastrar novo": troca o campo de escolher existente pelos de criar. */
+const newRecord=(grupo,rotulo,substitui,campos)=>`<label class="deal-check"><input type="checkbox" name="${grupo}"
+    onchange="toggleNewRecord(this,'${substitui}')">${rotulo}</label>
+  <fieldset class="new-record" hidden disabled><legend class="sr-only">${rotulo}</legend>${campos.map(([nome,texto,extra])=>
+    `<label>${texto}<input name="${grupo}.${nome}" autocomplete="off" ${extra}></label>`).join('')}</fieldset>`;
+
+function toggleNewRecord(caixa,substitui){
+  const novos=caixa.closest('div').querySelector('.new-record'),atual=caixa.form.elements[substitui];
+  novos.hidden=novos.disabled=!caixa.checked;
+  atual.disabled=caixa.checked;
+  atual.closest('label').hidden=caixa.checked;
+  if(caixa.checked)novos.querySelector('input').focus();
+}
+
+function readNewRecord(form,grupo){
+  if(!form.elements[grupo]?.checked)return null;
+  const dados={};
+  form.querySelectorAll(`[name^="${grupo}."]`).forEach(c=>{dados[c.name.split('.')[1]]=c.value.trim();});
+  if(!dados.name)throw _campoInvalido(grupo+'.name','Informe o nome.');
+  return dados;
 }
 
 const _pessoas=new Map();
