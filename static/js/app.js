@@ -387,6 +387,10 @@ function nav(route){
 
 /* Cada view se apresenta na topbar: o que é a tela e para que serve. */
 const VIEW_META={
+  convite:{
+    title:'Convite',
+    sub:'Entrar em uma equipe.',
+  },
   produtos:{
     title:'Produtos',
     sub:'O que você vende, com preço.',
@@ -504,6 +508,11 @@ function applyRoute(troca){
     if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
     showView('orcamentos');
     loadQuote(Number(h.slice(10)));
+    return;
+  }
+  if(/^convite-[\w-]+$/.test(h)&&typeof openInvite==='function'){
+    showView('convite');
+    openInvite(h.slice(8));
     return;
   }
   if(!ROUTES.includes(h))h='';
@@ -3700,6 +3709,10 @@ const _setHead=(icon,title,desc)=>`<div class="set-head">
 </div>`;
 const IC_USER='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
 const IC_PLUG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/></svg>';
+const IC_FIELDS='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="11" height="6" rx="1.5"/><path d="M19 14v6M16 17h6"/></svg>';
+const IC_LIST='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>';
+const IC_TEAM='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg>';
+const IC_TAG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.6 2.6 21 11a2 2 0 0 1 0 2.8L13.8 21a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>';
 const IC_EXT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg>';
 const IC_EXIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
 const IC_WA='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20.5l1.7-5.2A8.5 8.5 0 1 1 21 11.5z"/><path d="M8.5 9.5c0 3.3 2.7 6 6 6"/></svg>';
@@ -3721,7 +3734,17 @@ const SET_SECOES=[
   {id:'integracoes',lbl:'Integrações', desc:'CRM e Lusha',           icon:IC_PLUG},
   {id:'whatsapp',   lbl:'WhatsApp',    desc:'Seu número',            icon:IC_WA},
   {id:'extensao',   lbl:'Extensão',    desc:'LinkedIn no navegador', icon:IC_EXT},
+  {id:'equipe',     lbl:'Equipe',      desc:'Pessoas e convites',    icon:IC_TEAM, tela:el=>renderTeamAdmin(el)},
+  {id:'etiquetas',  lbl:'Etiquetas',   desc:'Negócios e contatos',   icon:IC_TAG, tela:el=>renderTagsAdmin(el)},
+  {id:'campos',     lbl:'Campos',      desc:'Negócios e contatos',   icon:IC_FIELDS, tela:el=>renderCustomFieldsAdmin(el)},
+  {id:'cadastros',  lbl:'Cadastros',   desc:'Motivos e origens',     icon:IC_LIST, tela:el=>renderCatalogAdmin(el)},
 ];
+
+/* Seção que tem tela própria: carrega só quando é aberta. */
+function abrirTelaDaSecao(id){
+  const secao=SET_SECOES.find(s=>s.id===id),el=document.querySelector(`#set-sec-${id} .set-tela`);
+  if(secao?.tela&&el)secao.tela(el);
+}
 
 function setTab(id){
   if(!SET_SECOES.some(s=>s.id===id))id='conta';
@@ -3732,6 +3755,7 @@ function setTab(id){
     b.setAttribute('aria-selected',on?'true':'false');
   });
   document.querySelectorAll('.set-sec').forEach(s=>s.classList.toggle('active',s.dataset.sec===id));
+  abrirTelaDaSecao(id);
 }
 
 /* Cabeçalho de uma sub-área dentro de um painel — separa credenciais de
@@ -3951,6 +3975,8 @@ function renderSettings(me,conns,wa,lusha){
     },
   };
 
+  SET_SECOES.filter(s=>s.tela).forEach(s=>{secoes[s.id]={sub:'',html:'<div class="set-tela"></div>'};});
+
   if(!secoes[_setTab])_setTab='conta';
 
   const abas=SET_SECOES.map(s=>`
@@ -3980,6 +4006,7 @@ function renderSettings(me,conns,wa,lusha){
       <nav class="set-nav" role="tablist" aria-label="Seções das configurações">${abas}</nav>
       <div class="set-pane">${paineis}</div>
     </div>`;
+  abrirTelaDaSecao(_setTab);
 }
 
 /* ══════ EXTENSÃO: código de pareamento ══════ */
@@ -5744,6 +5771,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
     _limparLoginPendente();
     const ok=await loadProfile();
     loadIntegrations();
+    if(ok&&typeof resumeInvite==='function')resumeInvite();
     if(ok&&!location.hash&&!_qDomain)history.replaceState(null,'','#inicio');
     applyRoute();
   }else{

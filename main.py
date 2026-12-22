@@ -23,7 +23,11 @@ from middleware.limites import LimitePadrao, limiter
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
 from routers import contacts as contacts_router
+from routers import tags as tags_router
+from routers import team as team_router
 from routers import home as home_router
+from routers import catalog as catalog_router
+from routers import custom_fields as custom_fields_router
 from routers import products as products_router
 from routers import quotes as quotes_router
 from routers import reports as reports_router
@@ -243,8 +247,12 @@ app.include_router(activities.router)
 app.include_router(cadence_router.router)
 app.include_router(deals_router.router)
 app.include_router(contacts_router.router)
+app.include_router(tags_router.router)
+app.include_router(team_router.router)
 app.include_router(home_router.router)
 app.include_router(products_router.router)
+app.include_router(custom_fields_router.router)
+app.include_router(catalog_router.router)
 app.include_router(quotes_router.router)
 app.include_router(reports_router.router)
 app.include_router(dashboard.router)

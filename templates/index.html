@@ -14,8 +14,11 @@
   <link rel="stylesheet" href="/static/css/styles.css?v=53" />
 <link rel="stylesheet" href="/static/css/shell.css?v=4">
 <link rel="stylesheet" href="/static/css/contacts.css?v=1">
+<link rel="stylesheet" href="/static/css/tags.css?v=1">
+<link rel="stylesheet" href="/static/css/team.css?v=1">
 <link rel="stylesheet" href="/static/css/reports.css?v=1">
 <link rel="stylesheet" href="/static/css/products.css?v=1">
+<link rel="stylesheet" href="/static/css/custom-fields.css?v=1">
 </head>
 <body class="app-body">
 
@@ -178,6 +181,9 @@
   </section>
 
   <!-- ── VIEW: ORÇAMENTOS E PRODUTOS ── -->
+  <section class="view" id="view-convite">
+    <div id="convite-body"></div>
+  </section>
   <section class="view view--wide" id="view-orcamentos">
     <p class="deal-notice" role="status" hidden></p>
     <div id="orcamentos-body"></div>
@@ -499,14 +505,18 @@
    de sessão de todo mundo que abre o app. #}
 <script src="/static/vendor/supabase.js?v=2.112.0"></script>
 <script src="/static/js/theme.js?v=1"></script>
-<script src="/static/js/app.js?v=52"></script>
+<script src="/static/js/app.js?v=53"></script>
 {# Grade da planilha: vive em arquivo próprio porque é o único trecho do app
    com edição célula a célula e teclado próprio. #}
 <script src="/static/js/sheet.js?v=25"></script>
-<script src="/static/js/deals.js?v=5"></script>
-<script src="/static/js/contacts.js?v=3"></script>
+<script src="/static/js/deals.js?v=6"></script>
+<script src="/static/js/contacts.js?v=4"></script>
+<script src="/static/js/tags.js?v=1"></script>
+<script src="/static/js/team.js?v=1"></script>
 <script src="/static/js/activities.js?v=2"></script>
 <script src="/static/js/products.js?v=1"></script>
+<script src="/static/js/custom-fields.js?v=1"></script>
+<script src="/static/js/catalog.js?v=1"></script>
 <script src="/static/js/reports.js?v=1"></script>
 <script src="/static/js/shell.js?v=3"></script>
 </body>
