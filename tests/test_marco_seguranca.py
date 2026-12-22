@@ -193,7 +193,7 @@ def test_toda_tabela_tem_rls_em_alguma_migracao():
         t for t in (f.read_text(encoding="utf-8") for f in pasta.glob("*.py"))
         if "ENABLE ROW LEVEL SECURITY" in t
     )
-    lista = re.search(r"TABELAS = \[(.*?)\]", texto, re.S).group(1)
-    cobertas = set(re.findall(r'"(\w+)"', lista))
+    listas = " ".join(re.findall(r"TABELAS = \[(.*?)\]", texto, re.S))
+    cobertas = set(re.findall(r'"(\w+)"', listas))
     cobertas |= set(re.findall(r"public\.(\w+) ENABLE", texto))
     assert set(Base.metadata.tables) <= cobertas

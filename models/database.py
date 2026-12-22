@@ -5,7 +5,7 @@ from datetime import datetime, UTC
 from dotenv import load_dotenv
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Text, ForeignKey, JSON,
-    Boolean, Float, UniqueConstraint, Index,
+    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index,
 )
 from sqlalchemy.orm import declarative_base
 # Importado com outro nome porque `Lead.relationship` é uma coluna: dentro do
@@ -912,9 +912,110 @@ class WaContact(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+# ── Organização e funil de negócios ─────────────────────────────────────────
+
+class Org(Base):
+    """
+    A empresa que usa o sistema. É dela que são o funil e os negócios, para que
+    um vendedor possa sair sem levar a carteira.
+    """
+    __tablename__ = "orgs"
+
+    id = Column(String(36), primary_key=True)
+    name = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class Member(Base):
+    __tablename__ = "members"
+
+    #: Chave só no usuário: cada pessoa está em uma organização. É também o que
+    #: impede duas requisições simultâneas de criarem duas para a mesma pessoa.
+    user_id = Column(String(36), primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"),
+                    nullable=False, index=True)
+    role = Column(String(10), nullable=False, default="seller")   # admin | seller
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('admin','seller')", name="ck_members_role"),
+    )
+
+
+class Pipeline(Base):
+    __tablename__ = "pipelines"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(120), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    stages = orm_relationship("Stage", order_by="Stage.position", cascade="all, delete-orphan")
+
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_pipeline_org_name"),)
+
+
+class Stage(Base):
+    __tablename__ = "stages"
+
+    id = Column(Integer, primary_key=True)
+    pipeline_id = Column(Integer, ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(120), nullable=False)
+    position = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("pipeline_id", "position", name="uq_stage_position"),)
+
+
+class Deal(Base):
+    """Uma negociação com valor e desfecho. A mesma empresa pode ter várias."""
+    __tablename__ = "deals"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="RESTRICT"),
+                      nullable=False, index=True)
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    owner_id = Column(String(36), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    value_cents = Column(BigInteger, nullable=False, default=0)
+    currency = Column(String(3), nullable=False, default="BRL")
+    status = Column(String(10), nullable=False, default="open")   # open | won | lost
+    lost_reason = Column(String(300))
+    closed_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    lead = orm_relationship("Lead")
+    stage = orm_relationship("Stage")
+
+    __table_args__ = (
+        CheckConstraint("status IN ('open','won','lost')", name="ck_deals_status"),
+        CheckConstraint("value_cents >= 0", name="ck_deals_value"),
+        CheckConstraint("status <> 'lost' OR lost_reason IS NOT NULL", name="ck_deals_lost_reason"),
+        Index("ix_deals_org_status", "org_id", "status"),
+    )
+
+
+class DealEvent(Base):
+    __tablename__ = "deal_events"
+
+    id = Column(Integer, primary_key=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    kind = Column(String(20), nullable=False)  # created | moved | edited | won | lost | reopened
+    detail = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "b8d5f20c3e74"
+ALEMBIC_HEAD = "c9e6a31d4f85"
 
 
 def _stamp_alembic_head() -> None:
@@ -946,6 +1047,28 @@ def _stamp_alembic_head() -> None:
             )
 
 
+def _proteger_tabelas() -> None:
+    """
+    Liga o RLS em toda tabela do app que estiver sem.
+
+    O `create_all` cria tabela aberta, e o Supabase publica o schema `public`
+    pela API REST: quando o deploy chega antes da migração, a tabela nova fica
+    legível com a chave pública. O motivo de RLS sem política bastar está na
+    migração 0006.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        abertas = {linha[0] for linha in conn.execute(text(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity"
+        ))}
+        for tabela in sorted(abertas & set(Base.metadata.tables)):
+            logger.warning("Tabela %s sem RLS; ligando agora.", tabela)
+            conn.execute(text(f'ALTER TABLE public."{tabela}" ENABLE ROW LEVEL SECURITY'))
+
+
 def init_db():
     """
     Garante o schema no ambiente local.
@@ -957,6 +1080,7 @@ def init_db():
     """
     Base.metadata.create_all(bind=engine)
     _sync_schema()
+    _proteger_tabelas()
     try:
         _stamp_alembic_head()
     except Exception:
