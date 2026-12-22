@@ -314,12 +314,11 @@ PUBLIC_EMAIL_DOMAINS = frozenset({
 
 def team_of(profile_email: Optional[str], user_id: str) -> str:
     """
-    O "time" de um usuário: o domínio do e-mail dele.
+    O "time" da base de clientes (CustomerDomain): o domínio do e-mail.
 
-    O produto não tem organização cadastrada. Dois vendedores com
-    @empresa.com.br são do mesmo time; um usuário de outra empresa não é —
-    e é isso que impede a base de clientes de um time vazar para outro, e
-    "outro executivo está tratando" de revelar a carteira de um concorrente.
+    É anterior às organizações e só vale para essa tabela. Quem está tratando
+    uma empresa é decidido pela organização (`find_other_owner`).
+    Dois vendedores com @empresa.com.br são do mesmo time.
     Sem e-mail, ou com e-mail de provedor aberto, o usuário é um time de um só.
     """
     if profile_email and "@" in profile_email:
@@ -329,41 +328,34 @@ def team_of(profile_email: Optional[str], user_id: str) -> str:
     return f"user:{user_id}"
 
 
-def _team_user_ids(db: Session, team: str, user_id: str) -> Dict[str, Optional[str]]:
-    """{user_id: email} de quem é do mesmo time, sem incluir o próprio usuário."""
-    from models.database import Profile
-
-    if team.startswith("user:"):
-        return {}
-    perfis = (
-        db.query(Profile.id, Profile.email)
-        .filter(Profile.email.ilike(f"%@{team}"), Profile.id != user_id)
-        .all()
-    )
-    return {pid: email for pid, email in perfis}
-
-
-def find_other_owner(db: Session, lead: Any, user_id: str, team: str) -> Optional[str]:
+def find_other_owner(db: Session, lead: Any, user_id: str) -> Optional[str]:
     """
-    E-mail do colega de time que já trabalha este domínio, se houver.
+    E-mail do colega que já trabalha este domínio em OUTRA ficha, se houver.
+
+    Colega é quem está na mesma organização, com acesso ativo. Antes bastava o
+    e-mail ter o mesmo domínio, e isso mostrava a pessoa de um cliente a outro.
+    A comparação é com quem cadastrou a ficha: um colega que só a reclassifica
+    não faz dela "de outro executivo".
 
     "Trabalhando" é ficha viva: não perdida e não escondida. Ficha que o colega
     só pesquisou e largou em "novo" também conta — o fluxograma pergunta se
     alguém está tratando, e quem pesquisou primeiro tem a vez.
     """
-    from models.database import Lead, HIDDEN_LEAD_STATUSES
+    from models.database import Lead, Member, HIDDEN_LEAD_STATUSES
 
-    domain = getattr(lead, "domain", None)
-    if not domain:
-        return None
-    colegas = _team_user_ids(db, team, user_id)
-    if not colegas:
+    domain, org_id = getattr(lead, "domain", None), getattr(lead, "org_id", None)
+    if not domain or not org_id:
         return None
     outro = (
-        db.query(Lead.user_id)
+        db.query(Member.email)
+        .join(Lead, Lead.user_id == Member.user_id)
         .filter(
+            Member.org_id == org_id,
+            Member.active.is_(True),
+            Member.user_id != (lead.user_id or user_id),
+            Lead.org_id == org_id,
+            Lead.id != lead.id,
             Lead.domain == domain,
-            Lead.user_id.in_(list(colegas)),
             Lead.stage != "perdido",
             Lead.status.notin_(HIDDEN_LEAD_STATUSES),
         )
@@ -372,7 +364,7 @@ def find_other_owner(db: Session, lead: Any, user_id: str, team: str) -> Optiona
     )
     if not outro:
         return None
-    return colegas.get(outro[0]) or "outro executivo"
+    return outro[0] or "outro executivo"
 
 
 def find_customer(db: Session, domain: Optional[str], team: str) -> Optional[str]:
@@ -399,7 +391,7 @@ def apply_tier(db: Session, lead: Any, user_id: str,
     """
     team = team_of(profile_email, user_id)
     kind = find_customer(db, getattr(lead, "domain", None), team)
-    owner = find_other_owner(db, lead, user_id, team)
+    owner = find_other_owner(db, lead, user_id)
     resultado = classify_tier(
         lead, is_customer=kind is not None, customer_kind=kind, other_owner=owner,
     )

@@ -17,11 +17,12 @@ from models.schemas import (
     BatchCreateRequest, BatchCreateResponse, BatchProgressOut, BatchRunResponse,
 )
 from routers.auth import get_or_create_profile
+from routers.deals import membro_atual
 from services import domain_list, jobs
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["lote"])
+router = APIRouter(prefix="/api", tags=["lote"], dependencies=[Depends(membro_atual)])
 
 
 @router.post("/batches", response_model=BatchCreateResponse)

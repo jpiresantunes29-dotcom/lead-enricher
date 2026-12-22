@@ -40,6 +40,7 @@ from services.busca import contem
 from services.conversas_da_equipe import (
     acordada, etiquetas_das, nome_de, responsavel_de, sou_responsavel, visiveis,
 )
+from services.empresas import visiveis as empresas_visiveis
 from services.people import optout
 from services.wa import client, coexistencia, credenciais, gate, orchestrator, states, webhook
 from services.wa.formato import corpo_da_mensagem as _corpo_da_mensagem
@@ -351,6 +352,8 @@ def _telefone_do_destino(db: Session, lead: Lead, body: WaStartRequest) -> Optio
             .first()
         )
         if decisor and decisor.phone:
+            if decisor.whatsapp is False:
+                raise HTTPException(status_code=422, detail="A equipe marcou que este número não tem WhatsApp.")
             return _e164(decisor.phone)
     return _e164(lead.phone)
 
@@ -378,7 +381,7 @@ def iniciar_conversa(
                                  + ", ".join(cred.faltando()) + "."),
         )
 
-    lead = db.query(Lead).filter(Lead.id == body.lead_id, Lead.user_id == user_id).first()
+    lead = db.query(Lead).filter(Lead.id == body.lead_id, empresas_visiveis(user_id)).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 
@@ -391,7 +394,8 @@ def iniciar_conversa(
 
     conversa = (
         db.query(Conversation)
-        .filter(Conversation.lead_id == lead.id, Conversation.phone_e164 == telefone)
+        .filter(Conversation.user_id == user_id, Conversation.lead_id == lead.id,
+                Conversation.phone_e164 == telefone)
         .first()
     ) or (
         # A conversa sem lead com este número (Coexistência), que o convite vai
@@ -720,7 +724,7 @@ def leads_sugeridos(
     mesmo_telefone = set()
     for lead_id, telefone in (
         db.query(Lead.id, Lead.phone)
-        .filter(Lead.user_id == user_id, Lead.phone.isnot(None))
+        .filter(empresas_visiveis(user_id), Lead.phone.isnot(None))
         .all()
     ):
         if _e164(telefone) == conversa.phone_e164:
@@ -728,7 +732,7 @@ def leads_sugeridos(
     for lead_id, telefone in (
         db.query(DecisionMaker.lead_id, DecisionMaker.phone)
         .join(Lead, Lead.id == DecisionMaker.lead_id)
-        .filter(Lead.user_id == user_id, DecisionMaker.phone.isnot(None))
+        .filter(empresas_visiveis(user_id), DecisionMaker.phone.isnot(None))
         .all()
     ):
         if _e164(telefone) == conversa.phone_e164:
@@ -743,7 +747,7 @@ def leads_sugeridos(
         padrao = f"%{termo}%"
         for lead in (
             db.query(Lead)
-            .filter(Lead.user_id == user_id,
+            .filter(empresas_visiveis(user_id),
                     (Lead.company_name.ilike(padrao)) | (Lead.domain.ilike(padrao)))
             .order_by(Lead.id.desc())
             .limit(10)
@@ -779,7 +783,7 @@ def vincular_lead(
     if conversa.lead_id is not None:
         raise HTTPException(status_code=409, detail="Esta conversa já pertence a um lead.")
 
-    lead = db.query(Lead).filter(Lead.id == body.lead_id, Lead.user_id == user_id).first()
+    lead = db.query(Lead).filter(Lead.id == body.lead_id, empresas_visiveis(user_id)).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 

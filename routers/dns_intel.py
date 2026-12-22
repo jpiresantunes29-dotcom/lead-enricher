@@ -14,13 +14,15 @@ from sqlalchemy.orm import Session
 
 from middleware.auth import get_current_user
 from middleware.limites import limiter
-from models.database import get_db, Lead
+from models.database import get_db
 from models.schemas import DnsReportResponse
+from routers.deals import membro_atual
 from services.dns_intel import FULL_REPORT_VERSION, get_full_report
+from services.empresas import empresa_visivel
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["dns"])
+router = APIRouter(prefix="/api", tags=["dns"], dependencies=[Depends(membro_atual)])
 
 
 @router.get("/leads/{lead_id}/dns", response_model=DnsReportResponse)
@@ -32,11 +34,7 @@ def lead_dns_report(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    lead = (
-        db.query(Lead)
-        .filter(Lead.id == lead_id, Lead.user_id == current_user.get("sub"))
-        .first()
-    )
+    lead = empresa_visivel(db, current_user.get("sub"), lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Query as Consulta, Session, joinedload, selectinload
 
 from middleware.limites import limiter
 from models.database import Contact, Deal, Lead, Member, Tag, contact_tags, get_db, utcnow
+from models.schemas import _telefone_e_celular
 from routers.deals import (
     OwnerChange, Usuario, dono_do_filtro, etiquetas_do_lote, membro_atual, nomes_da_equipe,
     novo_responsavel, responsavel, travar_organizacao, utc_na_saida,
@@ -27,6 +28,7 @@ from services.contatos import (
     AVISO_BLOQUEIO, BaseLegal, Cargo, Cpf, DadosDoContato, Email, Nome, Origem, Telefone,
     buscar_duplicado, esta_bloqueado, novo_contato,
 )
+from services.empresas import visiveis
 from services.entrada import sem_nulo
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.exporter import _sanitize
@@ -52,6 +54,7 @@ class ContactUpdate(BaseModel):
     name: Optional[Nome] = None
     email: Email = None
     phone: Telefone = None
+    whatsapp: Optional[bool] = None
     cpf: Cpf = None
     job_title: Cargo = None
     lead_id: Optional[int] = None
@@ -89,7 +92,7 @@ def _contato(db: Session, membro: Member, contact_id: int, editar: bool = False)
 
 def _exigir_empresa(db: Session, membro: Member, lead_id: Optional[int]) -> None:
     if lead_id is not None and not db.query(Lead.id).filter(
-        Lead.id == lead_id, Lead.user_id == membro.user_id
+        Lead.id == lead_id, visiveis(membro.user_id)
     ).first():
         raise HTTPException(status_code=422, detail="Empresa não encontrada.")
 
@@ -104,6 +107,7 @@ def _saida(db: Session, c: Contact, nomes: Optional[dict] = None) -> dict:
     nomes = nomes_da_equipe(db, c.org_id) if nomes is None else nomes
     return {
         "id": c.id, "name": c.name, "email": c.email, "phone": c.phone_e164, "cpf": c.cpf,
+        "phone_is_mobile": _telefone_e_celular(c.phone_e164), "whatsapp": c.whatsapp,
         "job_title": c.job_title, "source": c.source, "legal_basis": c.legal_basis,
         "owner_id": c.owner_id, "opted_out_at": utc_na_saida(c.opted_out_at),
         "created_at": utc_na_saida(c.created_at), "updated_at": utc_na_saida(c.updated_at),

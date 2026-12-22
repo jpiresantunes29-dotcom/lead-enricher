@@ -422,14 +422,15 @@ def _resolve_phones(db: Session, person: Person, company: Optional[Company]) -> 
 
 def reveal(db: Session, person: Person, company: Optional[Company] = None,
            kind: str = "both", budget_seconds: float = 12.0,
-           lusha_api_key: Optional[str] = None) -> dict:
+           lusha_api_key: Optional[str] = None, pagos: Optional[dict] = None) -> dict:
     """
     Revela contatos da pessoa. Devolve:
       {emails, phones, chain, from_cache, blocked, found_email, found_phone}
 
     `lusha_api_key` é a chave da conta Lusha DO USUÁRIO (modelo BYOA), já
     decifrada. Nula é o estado normal: sem ela a revelação roda inteira no
-    caminho gratuito, sem nenhuma chamada paga.
+    caminho gratuito, sem nenhuma chamada paga. `pagos` é o que esta mesma
+    pessoa já pagou para ver: não se cobra de novo.
 
     Não commita e não cobra crédito — quem chama (router) decide isso.
     """
@@ -442,9 +443,9 @@ def reveal(db: Session, person: Person, company: Optional[Company] = None,
                 "blocked": True, "found_email": False, "found_phone": False}
 
     # 1. Cache — o caminho normal depois que a base amadurece
-    if repo.has_fresh_contacts(person):
+    if pagos or repo.has_fresh_contacts(person):
         chain.append("cache")
-        return _payload(db, person, chain, from_cache=True)
+        return _payload(db, person, chain, from_cache=True, pagos=pagos)
 
     # 2. Contexto da empresa (padrão de e-mail, telefone, CNPJ)
     if domain:
@@ -487,23 +488,12 @@ def reveal(db: Session, person: Person, company: Optional[Company] = None,
         )
         if achado:
             chain.append("lusha")
-            for item in achado.get("emails", []):
-                repo.add_email(db, person, item["email"],
-                               status=item.get("status", "unknown"),
-                               confidence=int(item.get("confidence", 0)),
-                               source="lusha")
-            for item in achado.get("phones", []):
-                repo.add_phone(db, person, item["e164"],
-                               formatted=item.get("formatted"),
-                               type_=item.get("type", "unknown"),
-                               confidence=int(item.get("confidence", 0)),
-                               source="lusha")
-            # O cargo confirmado pela Lusha vale mais que o inferido de busca
-            if achado.get("title"):
-                person.title = achado["title"]
+            pagos = {campo: achado.get(campo) for campo in ("emails", "phones", "title")}
 
     # 6. Provedores pagos globais — desligados enquanto não houver chave
-    if not repo.best_email(person) or not repo.best_phone(person):
+    tem = pagos or {}
+    if not (repo.best_email(person) or tem.get("emails")) \
+            or not (repo.best_phone(person) or tem.get("phones")):
         premium = premium_find_contacts(
             full_name=person.full_name,
             domain=domain,
@@ -527,62 +517,58 @@ def reveal(db: Session, person: Person, company: Optional[Company] = None,
         "reveal person=%s domain=%s chain=%s elapsed=%.2fs",
         person.dedupe_key, domain, "→".join(chain), time.monotonic() - started,
     )
-    return _payload(db, person, chain, from_cache=False)
+    return _payload(db, person, chain, from_cache=False, pagos=pagos)
 
 
-def _payload(db: Session, person: Person, chain: List[str], from_cache: bool) -> dict:
-    """Monta a resposta já filtrada pelo opt-out (LGPD)."""
-    emails = [e for e in repo.sorted_emails(person) if (e.confidence or 0) > 0]
-    phones = repo.sorted_phones(person)
+def _payload(db: Session, person: Person, chain: List[str], from_cache: bool,
+             pagos: Optional[dict] = None) -> dict:
+    """Monta a resposta já filtrada pelo opt-out (LGPD). O que foi pago vem primeiro."""
+    pagos = pagos or {}
+    emails = [{"email": e["email"], "status": e.get("status", "unknown"),
+               "confidence": int(e.get("confidence") or 0), "source": repo.PAGO, "pattern": None}
+              for e in pagos.get("emails") or []]
+    phones = [{"e164": p["e164"], "formatted": p.get("formatted") or p["e164"],
+               "type": p.get("type", "unknown"), "confidence": int(p.get("confidence") or 0),
+               "source": repo.PAGO, "is_company_phone": False}
+              for p in pagos.get("phones") or []]
+    vistos = {e["email"] for e in emails} | {p["e164"] for p in phones}
+    emails += [{"email": e.email, "status": e.status, "confidence": e.confidence or 0,
+                "source": e.source, "pattern": e.pattern}
+               for e in repo.sorted_emails(person)
+               if (e.confidence or 0) > 0 and e.email not in vistos]
+    phones += [{"e164": p.e164, "formatted": p.formatted, "type": p.type,
+                "confidence": p.confidence or 0, "source": p.source,
+                "is_company_phone": p.type == "company"}
+               for p in repo.sorted_phones(person) if p.e164 not in vistos]
 
     allowed = optout.filter_contacts(
         db,
-        emails=[e.email for e in emails],
-        phones=[p.e164 for p in phones],
+        emails=[e["email"] for e in emails],
+        phones=[p["e164"] for p in phones],
         linkedin=person.linkedin_slug,
     )
-    if allowed["person_blocked"]:
-        return {"emails": [], "phones": [], "chain": chain + ["optout"], "from_cache": from_cache,
-                "blocked": True, "found_email": False, "found_phone": False}
-
-    email_out = [
-        {
-            "email": e.email,
-            "status": e.status,
-            "confidence": e.confidence or 0,
-            "source": e.source,
-            "pattern": e.pattern,
-        }
-        for e in emails if e.email in allowed["emails"]
-    ]
-    phone_out = [
-        {
-            "e164": p.e164,
-            "formatted": p.formatted,
-            "type": p.type,
-            "confidence": p.confidence or 0,
-            "source": p.source,
-            "is_company_phone": p.type == "company",
-        }
-        for p in phones if p.e164 in allowed["phones"]
-    ]
+    bloqueada = allowed["person_blocked"]
+    emails = [e for e in emails if e["email"] in allowed["emails"]]
+    phones = [p for p in phones if p["e164"] in allowed["phones"]]
     return {
-        "emails": email_out,
-        "phones": phone_out,
-        "chain": chain,
+        "emails": emails,
+        "phones": phones,
+        "chain": chain + ["optout"] if bloqueada else chain,
         "from_cache": from_cache,
-        "blocked": False,
-        "found_email": bool(email_out),
-        "found_phone": bool(phone_out),
+        "blocked": bloqueada,
+        "found_email": bool(emails),
+        "found_phone": bool(phones),
+        "title": pagos.get("title") or person.title,
+        "paid": None if bloqueada or not pagos else pagos,
     }
 
 
-def preview(db: Session, person: Person) -> dict:
+def preview(db: Session, person: Person, pagos: Optional[dict] = None) -> dict:
     """
     Prévia SEM rede e SEM cobrar: o que já sabemos, mascarado.
     É o que o painel mostra antes do clique em "Revelar".
     """
-    data = _payload(db, person, chain=["preview"], from_cache=True)
+    data = _payload(db, person, chain=["preview"], from_cache=True, pagos=pagos)
     email = data["emails"][0] if data["emails"] else None
     phone = data["phones"][0] if data["phones"] else None
 

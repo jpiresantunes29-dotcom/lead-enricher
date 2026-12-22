@@ -6,9 +6,11 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from models.database import get_db, Lead, HIDDEN_LEAD_STATUSES
 from services.exporter import build_excel, build_csv
+from services.empresas import visiveis
 from middleware.auth import get_current_user
+from routers.deals import membro_atual
 
-router = APIRouter(prefix="/api", tags=["export"])
+router = APIRouter(prefix="/api", tags=["export"], dependencies=[Depends(membro_atual)])
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_MIME = "text/csv; charset=utf-8"
@@ -59,7 +61,7 @@ def export_all(
     start, end = _date_range(preset, date_start, date_end)
 
     q = db.query(Lead).filter(
-        Lead.user_id == user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES)
+        visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES)
     )
     if start is not None:
         q = q.filter(Lead.created_at >= start, Lead.created_at < end)

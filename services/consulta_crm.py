@@ -23,6 +23,7 @@ from models.database import (
 from services import crypto
 from services._utils import host_matches, normalize_domain, registrable_domain
 from services.crm import leitura
+from services.empresas import visiveis
 from services.equipe import membros_da_organizacao, nome_do_membro
 
 logger = logging.getLogger(__name__)
@@ -138,8 +139,7 @@ def na_base(db: Session, membro: Member, lead: Lead, alvo: dict, nomes: dict) ->
     org = membro.org_id
     linhas = (db.query(Lead.id, Lead.user_id, Lead.company_name, Lead.domain, Lead.website,
                        Lead.relationship, Lead.cells)
-              .filter(or_(Lead.org_id == org,
-                          Lead.org_id.is_(None) & Lead.user_id.in_(list(nomes))),
+              .filter(visiveis(membro.user_id),
                       or_(Lead.status.notin_(HIDDEN_LEAD_STATUSES), Lead.id == lead.id))
               .order_by(Lead.id).yield_per(500))
     empresas = {}

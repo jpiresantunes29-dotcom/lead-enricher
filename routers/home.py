@@ -14,6 +14,7 @@ from routers.deals import _tarefa_aberta, membro_atual, utc_na_saida
 from services.atividades import sem_negocio_encerrado
 from services.busca import contem
 from services.cadence import TZ
+from services.empresas import visiveis
 from services.entrada import sem_nulo
 
 router = APIRouter(prefix="/api", tags=["home"])
@@ -79,7 +80,7 @@ def buscar(q: Annotated[str, Query(min_length=2, max_length=200), AfterValidator
                .filter(Contact.org_id == membro.org_id, algum(Contact.name, Contact.email))
                .order_by(Contact.name).limit(5).all())
     empresas = (db.query(Lead.id, Lead.company_name, Lead.domain)
-                .filter(Lead.user_id == membro.user_id,
+                .filter(visiveis(membro.user_id),
                         Lead.status.notin_(HIDDEN_LEAD_STATUSES),
                         algum(Lead.company_name, Lead.domain))
                 .order_by(Lead.created_at.desc()).limit(5).all())

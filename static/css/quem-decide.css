@@ -1,0 +1,13 @@
+/* Quem decide: contato em destaque na ficha */
+.qd{
+  display:grid;gap:var(--space-2);margin:var(--space-3) 0;padding:var(--space-3);min-width:0;
+  border:1px solid var(--border-2);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--text);overflow-wrap:anywhere;
+}
+.qd h4,.qd p{margin:0}
+.qd h4,.qd-cargo,.qd-geral,.qd-vazio{color:var(--text-2);font-size:12.5px}
+.qd-nome{font-size:16px;font-weight:600}
+.qd-geral a{color:var(--accent-text)}
+.qd-pergunta:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.qd-erro{color:var(--danger-text,var(--danger))}
+.qd-erro:empty{display:none}

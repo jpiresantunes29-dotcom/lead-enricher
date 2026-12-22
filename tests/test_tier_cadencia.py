@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tests.test_api import client, clean_db, _Session, MOCK_ENRICH_RESULT, FAKE_USER  # noqa: F401
 
-from models.database import Activity, Lead, Profile
+from models.database import Activity, Lead, Member, Profile
 from services import cadence as cad
 from services.tier_classifier import classify_tier, email_service, team_of
 
@@ -151,21 +151,32 @@ def test_enriquecer_ja_classifica(client):
     assert "alvo prioritário" in lead["tier_reason"]
 
 
-def test_colega_de_time_tratando_vira_tier_4(client):
+def test_colega_com_outra_ficha_da_empresa_vira_tier_4(client):
+    """Duas fichas do mesmo site na equipe: acontece ao importar sem pular repetidas."""
+    lead = _enrich(client, mx_provider="Locaweb", employee_count=_ec(51, 200))
+    assert lead["tier"] == 1
     db = _Session()
-    db.add(Profile(id="colega", email="colega@example.com"))
+    org_id = db.get(Member, FAKE_USER["sub"]).org_id
+    db.add(Member(user_id="colega", org_id=org_id, email="colega@example.com"))
+    db.flush()
     db.add(Lead(user_id="colega", raw_input_domain="acme.com.br", domain="acme.com.br",
                 status="enriched", stage="contatado"))
     db.commit()
-    db.close()
-    lead = _enrich(client, mx_provider="Locaweb", employee_count=_ec(51, 200))
+    lead = client.post(f"/api/leads/{lead['id']}/reclassificar").json()
     assert lead["tier"] == 4
     assert "colega@example.com" in lead["tier_reason"]
 
+    # Quem foi desativado não está mais tratando a empresa.
+    db.get(Member, "colega").active = False
+    db.commit()
+    db.close()
+    assert client.post(f"/api/leads/{lead['id']}/reclassificar").json()["tier"] == 1
 
-def test_usuario_de_outra_empresa_nao_conta(client):
+
+def test_mesmo_dominio_de_email_sem_ser_da_equipe_nao_conta(client):
+    """O domínio do e-mail não prova que a pessoa é da mesma empresa."""
     db = _Session()
-    db.add(Profile(id="estranho", email="x@concorrente.com"))
+    db.add(Profile(id="estranho", email="estranho@example.com"))
     db.add(Lead(user_id="estranho", raw_input_domain="acme.com.br", domain="acme.com.br",
                 status="enriched", stage="contatado"))
     db.commit()
