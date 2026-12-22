@@ -3,6 +3,11 @@
 
 const DEAL_STATUS={open:'Abertos',won:'Ganhos',lost:'Perdidos'};
 let _dealStatus='open';
+let _dealView=localStorage.getItem('le_deals_view')==='list'?'list':'board';
+let _dealPipe=null;
+let _dealFilter={q:'',min:'',max:'',attention:''};
+let _dealSel=new Set();
+let _dealSort={campo:'',asc:true};
 let _board=null;
 let _deal=null;
 /* Cada carga recebe um número: resposta que chega depois de outra mais nova é
@@ -24,10 +29,12 @@ function parseMoney(txt){
 }
 
 /* ══════ CHAMADAS ══════ */
-async function dealApi(path,method='GET',body){
+const dealApi=(path,method,body)=>funnelApi('/api/deals'+path,method,body);
+
+async function funnelApi(url,method='GET',body){
   let resp;
   try{
-    resp=await authFetch('/api/deals'+path,{method,...(body?{body:JSON.stringify(body)}:{})});
+    resp=await authFetch(url,{method,...(body?{body:JSON.stringify(body)}:{})});
   }catch(e){
     if(e.message==='not_authenticated')throw e;
     throw new Error('Sem conexão. Tente de novo.');
@@ -36,16 +43,24 @@ async function dealApi(path,method='GET',body){
   const j=await resp.json().catch(()=>null);
   if(resp.ok&&j)return j;
   const erro=new Error(typeof j?.detail==='string'?j.detail
+    :j?.detail?.message?j.detail.message
     :resp.status===429?'Muitas ações seguidas. Espere um minuto.'
     :'Não foi possível concluir. Tente de novo.');
   erro.status=resp.status;
+  erro.duplicate=j?.detail?.duplicate;
   throw erro;
 }
 
-function dealNotice(txt,erro=false){
+/* `desfazer` acrescenta o botão que reverte a ação recém-feita. */
+function dealNotice(txt,erro=false,desfazer=null){
   const el=document.getElementById('deal-notice');
   if(!el)return;
   el.textContent=txt;
+  if(desfazer){
+    const b=document.createElement('button');
+    b.type='button';b.className='btn-link';b.textContent='Desfazer';b.onclick=desfazer;
+    el.append(' ',b);
+  }
   el.classList.toggle('erro',erro);
   el.hidden=!txt;
 }
@@ -67,19 +82,62 @@ async function loadDeals(silencioso=false){
   const body=document.getElementById('negocios-body');
   _deal=null;
   if(!silencioso){dealNotice('');body.innerHTML=_dealSkeleton;}
+  const f=_dealFilter,p=new URLSearchParams({status:_dealStatus});
+  if(_dealPipe)p.set('pipeline_id',_dealPipe);
+  if(f.q)p.set('q',f.q);
+  if(f.attention)p.set('attention',f.attention);
+  if(parseMoney(f.min))p.set('min_cents',parseMoney(f.min));
+  if(f.max&&parseMoney(f.max)!==null)p.set('max_cents',parseMoney(f.max));
   try{
-    const dados=await dealApi('?status='+_dealStatus);
+    const dados=await dealApi('?'+p);
     if(carga!==_dealsCarga)return;
     _board=dados;
+    _dealPipe=dados.pipeline.id;
+    const visiveis=new Set(dados.deals.map(n=>n.id));
+    _dealSel=new Set([..._dealSel].filter(id=>visiveis.has(id)));
     renderDeals();
   }catch(e){
     if(carga!==_dealsCarga||e.message==='not_authenticated')return;
+    // Funil apagado em outra aba: volta ao primeiro em vez de travar no erro.
+    if(e.status===404&&_dealPipe){_dealPipe=null;loadDeals(silencioso);return;}
     if(silencioso)dealNotice(e.message,true);
     else body.innerHTML=_dealErro(e.message,'loadDeals()');
   }
 }
 
-function setDealStatus(s){_dealStatus=s;loadDeals();}
+function setDealStatus(s){_dealStatus=s;_dealSel.clear();loadDeals();}
+function setDealPipe(id){_dealPipe=id;_dealSel.clear();loadDeals();}
+function setDealView(v){
+  _dealView=v;_dealSel.clear();
+  localStorage.setItem('le_deals_view',v);
+  renderDeals();
+}
+
+function applyDealFilter(form){
+  const v=n=>form.elements[n].value.trim();
+  for(const campo of ['min','max']){
+    const c=form.elements[campo],ruim=parseMoney(c.value)===null;
+    c.toggleAttribute('aria-invalid',ruim);
+    if(ruim){c.setAttribute('aria-invalid','true');dealNotice('Valor inválido. Use o formato 2.500,00.',true);c.focus();return;}
+  }
+  _dealFilter={q:v('q'),min:v('min'),max:v('max'),attention:v('attention')};
+  loadDeals();
+}
+function clearDealFilter(){_dealFilter={q:'',min:'',max:'',attention:''};loadDeals();}
+
+/* Avisos do cartão: tarefa e tempo parado na etapa. */
+function dealAlerts(n,stage){
+  if(n.status!=='open')return '';
+  const sinais=[];
+  if(!n.next_due_at)sinais.push(['alerta','Sem tarefa marcada']);
+  else if(new Date(n.next_due_at)<new Date())sinais.push(['atraso','Tarefa atrasada']);
+  if(stage?.stale_days){
+    const dias=Math.floor((Date.now()-new Date(n.stage_since))/864e5);
+    if(dias>=stage.stale_days)sinais.push(['atraso',`Parado há ${dias} dias`]);
+    else if(dias*2>=stage.stale_days&&dias>0)sinais.push(['alerta',`${dias} dia${dias>1?'s':''} nesta etapa`]);
+  }
+  return sinais.map(([c,t])=>`<span class="deal-flag ${c}">${t}</span>`).join('');
+}
 
 function dealCard(n,stages){
   const aberto=n.status==='open';
@@ -93,50 +151,125 @@ function dealCard(n,stages){
       <div class="kb-line"><span>${data}</span></div>
       ${n.lost_reason?`<div class="kb-line"><span title="${esc(n.lost_reason)}">Motivo: ${esc(n.lost_reason)}</span></div>`:''}
     </div>
+    <div class="deal-flags">${dealAlerts(n,stages.find(s=>s.id===n.stage_id))}</div>
     ${aberto?`<label class="deal-move"><span class="sr-only">Etapa de ${esc(n.title)}</span>
       <select onchange="moveDeal(${n.id},Number(this.value))">${stages.map(s=>
         `<option value="${s.id}"${s.id===n.stage_id?' selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:''}
   </li>`;
 }
 
+function dealToolbar(){
+  const {pipeline,pipelines,can_configure}=_board,f=_dealFilter;
+  const op=(v,t)=>`<option value="${v}"${f.attention===v?' selected':''}>${t}</option>`;
+  return `<div class="deal-bar">
+    <label>Funil<select onchange="setDealPipe(Number(this.value))">${pipelines.map(p=>
+      `<option value="${p.id}"${p.id===pipeline.id?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+    ${can_configure?`<button type="button" class="btn-outline" onclick="openPipelineForm()">Configurar funil</button>
+      <button type="button" class="btn-outline" onclick="openPipelineNew()">Novo funil</button>`:''}
+    <div class="deal-views" role="group" aria-label="Modo de exibição">
+      <button type="button" class="btn-outline" aria-pressed="${_dealView==='board'}" onclick="setDealView('board')">Quadro</button>
+      <button type="button" class="btn-outline" aria-pressed="${_dealView==='list'}" onclick="setDealView('list')">Lista</button></div>
+  </div>
+  <form class="deal-bar" role="search" onsubmit="event.preventDefault();applyDealFilter(this)">
+    <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Negócio ou empresa"></label>
+    <label>Valor de<input name="min" inputmode="decimal" value="${esc(f.min)}" placeholder="0,00"></label>
+    <label>até<input name="max" inputmode="decimal" value="${esc(f.max)}" placeholder="sem limite"></label>
+    <label>Situação<select name="attention">${op('','Todas')}${op('overdue','Tarefa atrasada')}${op('no_task','Sem tarefa')}${op('stale','Parado na etapa')}</select></label>
+    <button type="submit" class="btn-outline">Filtrar</button>
+    ${Object.values(f).some(Boolean)?'<button type="button" class="btn-link" onclick="clearDealFilter()">Limpar filtros</button>':''}
+  </form>`;
+}
+
+function dealBoard(){
+  const {pipeline,deals}=_board;
+  return `<div class="kanban-wrap"><div class="kanban">${pipeline.stages.map(s=>{
+    const itens=deals.filter(n=>n.stage_id===s.id);
+    const total=itens.reduce((t,n)=>t+n.value_cents,0);
+    return `<section class="kb-col" data-stage-id="${s.id}" aria-label="${esc(s.name)}, ${itens.length} negócio(s)">
+      <div class="kb-col-hdr"><h2 class="kb-col-name">${esc(s.name)} <span class="kb-count">${itens.length}</span></h2>
+        <div class="kb-col-desc">${dealMoney(total)} · ${s.win_probability}% de chance</div></div>
+      ${itens.length?`<ul class="kb-cards">${itens.map(n=>dealCard(n,pipeline.stages)).join('')}</ul>`
+        :'<div class="kb-empty">Nenhum negócio aqui</div>'}
+      ${_dealStatus==='open'?`<button type="button" class="kb-add" onclick="openDealForm({stageId:${s.id}})">+ Criar negócio</button>`:''}
+    </section>`;
+  }).join('')}</div></div>`;
+}
+
+const DEAL_COLS=[['title','Negócio'],['lead','Empresa'],['stage','Etapa'],['value','Valor'],['next','Próxima tarefa'],['created','Criado em']];
+
+function sortDeals(campo){
+  _dealSort={campo,asc:_dealSort.campo===campo?!_dealSort.asc:true};
+  renderDeals();
+  document.querySelector(`[data-sort="${campo}"]`)?.focus();
+}
+
+function dealList(){
+  const {pipeline,deals}=_board,{campo,asc}=_dealSort;
+  const etapa=n=>pipeline.stages.findIndex(s=>s.id===n.stage_id);
+  const chave={title:n=>n.title,lead:n=>n.lead?.name||'',stage:etapa,value:n=>n.value_cents,
+    next:n=>n.next_due_at||'9999',created:n=>n.created_at}[campo];
+  const linhas=chave?[...deals].sort((a,b)=>{
+    const x=chave(a),y=chave(b);
+    return (typeof x==='number'?x-y:x.localeCompare(y,'pt-BR'))*(asc?1:-1);
+  }):deals;
+  const n=_dealSel.size;
+  const acoes=n?`<div class="deal-bar deal-bulk"><strong>${n} selecionado${n>1?'s':''}</strong>${_dealStatus==='open'
+    ?`<button type="button" class="btn-outline" onclick="openBulk('move')">Mudar etapa</button>
+      <button type="button" class="btn-outline" onclick="openBulk('won')">Marcar como ganho</button>
+      <button type="button" class="btn-outline" onclick="openBulk('lost')">Marcar como perdido</button>`
+    :'<button type="button" class="btn-outline" onclick="openBulk(\'open\')">Reabrir</button>'}
+    <button type="button" class="btn-outline deal-danger" onclick="openBulk('delete')">Excluir</button></div>`:'';
+  if(!linhas.length)return '<div class="panel"><div class="muted-box">Nenhum negócio nesta lista.</div></div>';
+  return `${acoes}<div class="panel tbl-scroll" tabindex="0" role="region" aria-label="Lista de negócios"><table class="lead-tbl deal-tbl">
+    <thead><tr><th><input type="checkbox" aria-label="Selecionar todos" ${n===linhas.length?'checked':''} onchange="toggleDeal(null,this.checked)"></th>
+      ${DEAL_COLS.map(([c,t])=>`<th ${c==="value"?`class="deal-num"`:""} aria-sort="${campo===c?(asc?'ascending':'descending'):'none'}"><button type="button" data-sort="${c}" onclick="sortDeals('${c}')">${t}${campo===c?(asc?' ↑':' ↓'):''}</button></th>`).join('')}</tr></thead>
+    <tbody>${linhas.map(d=>`<tr>
+      <td><input type="checkbox" data-sel="${d.id}" aria-label="Selecionar ${esc(d.title)}" ${_dealSel.has(d.id)?'checked':''} onchange="toggleDeal(${d.id},this.checked)"></td>
+      <td><a class="kb-name" href="#negocio-${d.id}">${esc(d.title)}</a><div class="deal-flags">${dealAlerts(d,pipeline.stages[etapa(d)])}</div></td>
+      <td>${esc(d.lead?.name||'—')}</td><td>${esc(pipeline.stages[etapa(d)]?.name||'')}</td>
+      <td class="deal-num">${dealMoney(d.value_cents)}</td>
+      <td>${d.next_due_at?dealWhen(d.next_due_at):'—'}</td>
+      <td>${new Date(d.created_at).toLocaleDateString('pt-BR')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function toggleDeal(id,marcado){
+  const ids=id===null?_board.deals.map(n=>n.id):[id];
+  ids.forEach(i=>marcado?_dealSel.add(i):_dealSel.delete(i));
+  renderDeals();
+  document.querySelector(id===null?'.deal-tbl thead input':`[data-sel="${id}"]`)?.focus();
+}
+
 function renderDeals(){
-  const {pipeline,totals,deals}=_board;
+  const {totals,deals,forecast_cents}=_board;
   const abas=Object.entries(DEAL_STATUS).map(([s,nome])=>
     `<button type="button" aria-pressed="${s===_dealStatus}" onclick="setDealStatus('${s}')">
       ${nome} <strong>${totals[s].count}</strong><small>${dealMoney(totals[s].value_cents)}</small></button>`).join('');
   const nenhum=!totals.open.count&&!totals.won.count&&!totals.lost.count;
+  const filtrado=Object.values(_dealFilter).some(Boolean);
   let corpo;
-  if(nenhum){
-    corpo=`<div class="panel"><div class="muted-box">Você ainda não tem negócios.<br>
-      Crie o primeiro aqui ou a partir da ficha de uma empresa.
-<br>
+  if(nenhum&&filtrado){
+    corpo=`<div class="panel"><div class="muted-box">Nenhum negócio com esses filtros.<br>
+      <button type="button" class="empty-cta" onclick="clearDealFilter()">Limpar filtros</button></div></div>`;
+  }else if(nenhum){
+    corpo=`<div class="panel"><div class="muted-box">Você ainda não tem negócios neste funil.<br>
+      Crie o primeiro aqui ou a partir da ficha de uma empresa.<br>
       <button type="button" class="empty-cta" onclick="openDealForm()">Criar negócio</button></div></div>`;
-  }else{
-    corpo=`<div class="kanban-wrap"><div class="kanban">${pipeline.stages.map(s=>{
-      const itens=deals.filter(n=>n.stage_id===s.id);
-      const total=itens.reduce((t,n)=>t+n.value_cents,0);
-      return `<section class="kb-col" data-stage-id="${s.id}" aria-label="${esc(s.name)}, ${itens.length} negócio(s)">
-        <div class="kb-col-hdr"><h2 class="kb-col-name">${esc(s.name)} <span class="kb-count">${itens.length}</span></h2>
-          <div class="kb-col-desc">${dealMoney(total)}</div></div>
-        ${itens.length?`<ul class="kb-cards">${itens.map(n=>dealCard(n,pipeline.stages)).join('')}</ul>`
-          :'<div class="kb-empty">Nenhum negócio aqui</div>'}
-        ${_dealStatus==='open'?`<button type="button" class="kb-add" onclick="openDealForm({stageId:${s.id}})">+ Criar negócio</button>`:''}
-      </section>`;
-    }).join('')}</div></div>`;
-  }
+  }else corpo=_dealView==='list'?dealList():dealBoard();
   const oculto=totals[_dealStatus].count-deals.length;
   document.getElementById('negocios-body').innerHTML=
-    `<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}</div>
-     ${oculto>0?`<p class="view-note">Mostrando os ${deals.length} mais recentes de ${totals[_dealStatus].count}.</p>`:''}${corpo}`;
+    `${dealToolbar()}<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}</div>
+     ${_dealStatus==='open'&&totals.open.count?`<p class="view-note">Previsão de vendas: ${dealMoney(forecast_cents)} (cada valor vezes a chance da etapa).</p>`:''}
+     ${oculto>0?`<p class="view-note">Mostrando os ${deals.length} mais recentes de ${totals[_dealStatus].count}. Use os filtros para ver os demais.</p>`:''}${corpo}`;
 }
 
 async function moveDeal(id,para){
   const n=_deal?.id===id?_deal:_board?.deals.find(x=>x.id===id);
   if(!n||n.stage_id===para)return;
+  const de=n.stage_id;
   dealNotice('');
   let aviso='';
   try{
-    await dealApi(`/${id}/stage`,'PATCH',{from_stage_id:n.stage_id,to_stage_id:para});
+    await dealApi(`/${id}/stage`,'PATCH',{from_stage_id:de,to_stage_id:para});
   }catch(e){
     if(e.message==='not_authenticated')return;
     aviso=e.message;
@@ -144,8 +277,10 @@ async function moveDeal(id,para){
   // Recarrega também na recusa: a tela estava mostrando uma etapa antiga.
   const noDetalhe=_deal?.id===id;
   await (noDetalhe?loadDeal(id,true):loadDeals(true));
-  if(aviso)dealNotice(aviso,true);
-  else if(!noDetalhe)document.querySelector(`[data-deal="${id}"] select`)?.focus();
+  if(aviso){dealNotice(aviso,true);return;}
+  const etapa=(_deal||_board).pipeline.stages.find(s=>s.id===para);
+  dealNotice(`Movido para ${etapa?.name||'outra etapa'}.`,false,()=>moveDeal(id,de));
+  if(!noDetalhe)document.querySelector(`[data-deal="${id}"] select`)?.focus();
 }
 
 /* Arrastar: ouvintes no corpo, que sobrevive a cada redesenho do quadro. */
@@ -209,19 +344,109 @@ function dealEventText(ev){
   return 'Alterou '+(partes.join(' e ')||'o negócio');
 }
 
+const dealWhen=d=>new Date(d).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'});
+const DEAL_ACT={note:'Nota',task:'Tarefa',call:'Ligação',email:'E-mail',meeting:'Reunião'};
+
+/* Valor de <input type="datetime-local"> no horário do navegador. */
+function dealLocal(d){return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
+
+function dealComposer(){
+  const amanha=new Date();amanha.setDate(amanha.getDate()+1);amanha.setHours(9,0,0,0);
+  return `<form class="deal-composer" novalidate onsubmit="event.preventDefault();addDealActivity(this)">
+    <div class="deal-bar"><label>Registrar<select name="type" onchange="this.form.elements.due.closest('label').hidden=this.value==='note'">
+      ${Object.entries(DEAL_ACT).map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label hidden>Quando<input name="due" type="datetime-local" value="${dealLocal(amanha)}"></label></div>
+    <label>Texto<textarea name="notes" rows="3" maxlength="5000" placeholder="O que aconteceu ou o que precisa ser feito"></textarea></label>
+    <div><button type="submit" class="btn-outline">Adicionar</button></div></form>`;
+}
+
+async function addDealActivity(form){
+  const id=_deal.id,f=form.elements,botao=form.querySelector('[type=submit]');
+  const type=f.type.value,corpo={type,notes:f.notes.value};
+  if(type!=='note'){
+    if(!f.due.value){dealNotice('Escolha a data e a hora.',true);f.due.focus();return;}
+    corpo.due_at=new Date(f.due.value).toISOString();
+  }else if(!f.notes.value.trim()){dealNotice('Escreva a nota antes de salvar.',true);f.notes.focus();return;}
+  botao.disabled=true;
+  try{
+    await dealApi(`/${id}/activities`,'POST',corpo);
+    await loadDeal(id,true);
+    dealNotice(`${DEAL_ACT[type]} adicionada.`.replace('E-mail adicionada','E-mail adicionado'));
+    if(typeof loadTodayFollowupsCount==='function')loadTodayFollowupsCount();
+  }catch(e){dealFail(e);}
+  finally{botao.disabled=false;}
+}
+
+async function dealTask(id,corpo,aviso){
+  try{
+    await funnelApi('/api/activities/'+id,'PATCH',corpo);
+    await loadDeal(_deal.id,true);
+    dealNotice(aviso,false,corpo.completed?()=>dealTask(id,{completed:false},'Tarefa reaberta.'):null);
+    if(typeof loadTodayFollowupsCount==='function')loadTodayFollowupsCount();
+  }catch(e){dealFail(e);}
+}
+
+function openDealReschedule(id){
+  const a=_deal.activities.find(x=>x.id===id);
+  dealDialog({
+    titulo:'Reagendar',acao:'Salvar',
+    campos:`<label>Nova data<input name="due" type="datetime-local" required autofocus value="${dealLocal(new Date(a.due_at))}"></label>`,
+    enviar:async form=>{
+      const v=form.elements.due.value;
+      if(!v)throw _campoInvalido('due','Escolha a data e a hora.');
+      await funnelApi('/api/activities/'+id,'PATCH',{due_at:new Date(v).toISOString()});
+      await loadDeal(_deal.id,true);
+    },
+  });
+}
+
+function openDealActivityDelete(id){
+  dealDialog({
+    titulo:'Excluir este registro?',acao:'Excluir',perigo:true,campos:'<p>Não dá para desfazer.</p>',
+    enviar:async()=>{await dealApi(`/${_deal.id}/activities/${id}`,'DELETE');await loadDeal(_deal.id,true);},
+  });
+}
+
+function dealTasks(n){
+  const abertas=n.activities.filter(a=>a.type!=='note'&&!a.completed_at)
+    .sort((a,b)=>new Date(a.due_at)-new Date(b.due_at));
+  if(!abertas.length)return '<p class="deal-muted">Nenhuma tarefa marcada.</p>';
+  return `<ul class="deal-events">${abertas.map(a=>{
+    const atraso=new Date(a.due_at)<new Date();
+    return `<li><span><strong>${DEAL_ACT[a.type]||a.type}</strong>${a.notes?`: ${esc(a.notes)}`:''}
+      <span class="deal-flag ${atraso?'atraso':''}">${atraso?'Atrasada: ':''}${dealWhen(a.due_at)}</span></span>
+      ${n.can_edit?`<span class="deal-row-act"><button type="button" class="btn-link" onclick="dealTask(${a.id},{completed:true},'Tarefa concluída.')">Concluir</button>
+        <button type="button" class="btn-link" onclick="openDealReschedule(${a.id})">Reagendar</button>
+        <button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${a.id})">Excluir</button></span>`:''}</li>`;
+  }).join('')}</ul>`;
+}
+
+/* Eventos, notas e tarefas concluídas numa linha do tempo só. */
+function dealTimeline(n){
+  return [
+    ...n.events.map(ev=>({quando:ev.created_at,texto:esc(dealEventText(ev))})),
+    ...n.activities.filter(a=>a.type==='note'||a.completed_at).map(a=>({
+      quando:a.completed_at||a.created_at,id:a.id,
+      texto:`<strong>${a.type==='note'?'Nota':`${DEAL_ACT[a.type]||a.type}: concluída`}</strong>${a.notes?`<br><span class="deal-note">${esc(a.notes)}</span>`:''}`})),
+  ].sort((a,b)=>new Date(b.quando)-new Date(a.quando)).map(i=>`<li><span>${i.texto}</span>
+    <span class="deal-row-act"><time datetime="${esc(i.quando)}">${dealWhen(i.quando)}</time>
+    ${i.id&&n.can_edit?`<button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${i.id})">Excluir</button>`:''}</span></li>`).join('');
+}
+
 function renderDeal(){
   const n=_deal,aberto=n.status==='open';
   const atual=n.pipeline.stages.findIndex(s=>s.id===n.stage_id);
   const etapas=n.pipeline.stages.map((s,i)=>`<li><button type="button" class="${i<atual?'feita':''}"
-    ${i===atual?'aria-current="step"':''} ${aberto?'':'disabled'} onclick="moveDeal(${n.id},${s.id})">${esc(s.name)}</button></li>`).join('');
+    ${i===atual?'aria-current="step"':''} ${aberto&&n.can_edit?'':'disabled'} onclick="moveDeal(${n.id},${s.id})">${esc(s.name)}</button></li>`).join('');
   const situacao=aberto?'':n.status==='won'
     ?'<p class="deal-result ganho">Negócio ganho</p>'
     :`<p class="deal-result perdido">Negócio perdido. Motivo: ${esc(n.lost_reason)}</p>`;
-  const acoes=aberto
+  const acoes=!n.can_edit?'<p class="deal-muted">Só o responsável ou um administrador pode alterar este negócio.</p>':(aberto
     ?`<button type="button" class="btn-primary" onclick="closeDeal('won')">Marcar como ganho</button>
       <button type="button" class="btn-outline" onclick="openDealLost()">Marcar como perdido</button>
       <button type="button" class="btn-outline" onclick="openDealForm({deal:true})">Editar</button>`
-    :'<button type="button" class="btn-primary" onclick="closeDeal(\'open\')">Reabrir negócio</button>';
+    :'<button type="button" class="btn-primary" onclick="closeDeal(\'open\')">Reabrir negócio</button>')
+    +'<button type="button" class="btn-outline deal-danger" onclick="openDealDelete()">Excluir</button>';
   document.getElementById('negocios-body').innerHTML=`
     <a class="btn-link" href="#negocios">Voltar ao funil</a>
     <article class="panel deal-detail">
@@ -229,11 +454,11 @@ function renderDeal(){
       ${n.lead?`<p>Empresa: <button type="button" class="btn-link" onclick="loadLeadIntoView(${n.lead.id})">${esc(n.lead.name)}</button></p>`:'<p class="deal-muted">Sem empresa vinculada</p>'}
       ${situacao}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
-      <div class="deal-actions">${acoes}
-        <button type="button" class="btn-outline deal-danger" onclick="openDealDelete()">Excluir</button></div>
+      <div class="deal-actions">${acoes}</div>
+      ${n.can_edit?dealComposer():''}
+      <h3>Tarefas</h3>${dealTasks(n)}
       <h3>Histórico</h3>
-      <ol class="deal-events">${n.events.map(ev=>`<li><span>${esc(dealEventText(ev))}</span>
-        <time datetime="${esc(ev.created_at)}">${new Date(ev.created_at).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}</time></li>`).join('')}</ol>
+      <ol class="deal-events">${dealTimeline(n)}</ol>
     </article>`;
 }
 
@@ -250,11 +475,12 @@ async function closeDeal(status,reason){
 
 /* ══════ JANELAS ══════ */
 /* <dialog> nativo: prende o foco, fecha com Esc e devolve o foco a quem abriu. */
-function dealDialog({titulo,campos,acao,perigo,enviar}){
+function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
   const dlg=document.getElementById('deal-dialog');
+  dlg.classList.toggle('largo',!!largo);
   dlg.innerHTML=`<form method="dialog" novalidate>
     <h2 id="deal-dialog-title">${esc(titulo)}</h2>${campos}
-    <p class="deal-error" role="alert" hidden></p>
+    <div class="deal-error" role="alert" hidden></div>
     <div class="deal-actions"><button type="submit" class="btn-primary${perigo?' deal-danger-fill':''}">${esc(acao)}</button>
       <button type="button" class="btn-outline" data-cancelar>Cancelar</button></div></form>`;
   const form=dlg.querySelector('form'),erro=dlg.querySelector('.deal-error'),botao=form.querySelector('[type=submit]');
@@ -269,6 +495,11 @@ function dealDialog({titulo,campos,acao,perigo,enviar}){
     catch(ex){
       if(ex.message==='not_authenticated'){dlg.close();return;}
       erro.textContent=ex.message;erro.hidden=false;
+      if(ex.duplicate){
+        erro.insertAdjacentHTML('beforeend',` <a class="btn-link" href="#negocio-${Number(ex.duplicate.id)}">Abrir “${esc(ex.duplicate.title)}”</a>
+          <label class="deal-check"><input type="checkbox" name="allow">Criar outro mesmo assim</label>`);
+        erro.querySelector('a').onclick=()=>dlg.close();
+      }
       if(ex.campo){const c=form.elements[ex.campo];c.setAttribute('aria-invalid','true');c.focus();}
     }finally{botao.disabled=false;botao.textContent=acao;}
   };
@@ -297,8 +528,10 @@ async function openDealForm({stageId=null,deal=false,lead=null}={}){
         await loadDeal(n.id,true);
         return;
       }
+      const allow_duplicate=!!form.elements.allow?.checked;
       const lead_id=lead?lead.id:Number(form.elements.lead.value)||null;
-      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,stage_id:stageId});
+      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,allow_duplicate,
+        stage_id:stageId||(!lead&&_board?_board.pipeline.stages[0].id:null)});
       if(lead||_deal){nav('negocio-'+novo.id);return;}
       _dealStatus='open';
       await loadDeals(true);
@@ -316,15 +549,21 @@ async function openDealForm({stageId=null,deal=false,lead=null}={}){
   }catch(_){sel.innerHTML='<option value="">Não foi possível listar as empresas</option>';}
 }
 
+const DEAL_REASON=`<label>Motivo<input name="reason" maxlength="300" required autofocus list="deal-reasons" placeholder="Escolha ou escreva"></label>
+  <datalist id="deal-reasons"><option value="Preço"><option value="Escolheu um concorrente"><option value="Sem orçamento"><option value="Parou de responder"><option value="Não era o momento"></datalist>`;
+
+function dealReason(form){
+  const motivo=form.elements.reason.value.trim();
+  if(!motivo)throw _campoInvalido('reason','Informe o motivo.');
+  return motivo;
+}
+
 function openDealLost(){
   dealDialog({
     titulo:'Por que o negócio foi perdido?',acao:'Marcar como perdido',
-    campos:`<label>Motivo<input name="reason" maxlength="300" required autofocus list="deal-reasons" placeholder="Escolha ou escreva"></label>
-      <datalist id="deal-reasons"><option value="Preço"><option value="Escolheu um concorrente"><option value="Sem orçamento"><option value="Parou de responder"><option value="Não era o momento"></datalist>`,
+    campos:DEAL_REASON,
     enviar:async form=>{
-      const motivo=form.elements.reason.value.trim();
-      if(!motivo)throw _campoInvalido('reason','Informe o motivo.');
-      await dealApi(`/${_deal.id}/close`,'POST',{status:'lost',reason:motivo});
+      await dealApi(`/${_deal.id}/close`,'POST',{status:'lost',reason:dealReason(form)});
       await loadDeal(_deal.id,true);
     },
   });
@@ -336,6 +575,121 @@ function openDealDelete(){
     titulo:'Excluir este negócio?',acao:'Excluir',perigo:true,
     campos:`<p>“${esc(title)}” e o histórico dele serão apagados. Não dá para desfazer.</p>`,
     enviar:async()=>{await dealApi('/'+id,'DELETE');nav('negocios');},
+  });
+}
+
+/* ══════ AÇÕES EM LOTE ══════ */
+const DEAL_BULK={
+  move:['Mudar etapa','Mover'],won:['Marcar como ganho','Marcar como ganho'],
+  lost:['Marcar como perdido','Marcar como perdido'],open:['Reabrir','Reabrir'],delete:['Excluir','Excluir'],
+};
+
+function openBulk(action){
+  const ids=[..._dealSel],n=ids.length,[titulo,acao]=DEAL_BULK[action];
+  const alvo=`${n} negócio${n>1?'s':''}`;
+  const campos={
+    move:`<label>Nova etapa<select name="stage" autofocus>${_board.pipelines.map(p=>`<optgroup label="${esc(p.name)}">${p.stages.map(s=>
+      `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>`,
+    lost:DEAL_REASON,
+    delete:`<p>${alvo} e o histórico serão apagados. Não dá para desfazer.</p>
+      <label>Digite ${n} para confirmar<input name="sure" inputmode="numeric" autocomplete="off" autofocus></label>`,
+  }[action]||`<p>A ação vale para ${alvo}.</p>`;
+  dealDialog({
+    titulo:`${titulo}: ${alvo}`,acao,campos,perigo:action==='delete',
+    enviar:async form=>{
+      const corpo={ids,action};
+      if(action==='move')corpo.to_stage_id=Number(form.elements.stage.value);
+      if(action==='lost')corpo.reason=dealReason(form);
+      if(action==='delete'&&form.elements.sure.value.trim()!==String(n))
+        throw _campoInvalido('sure',`Digite ${n} para confirmar.`);
+      const r=await dealApi('/bulk','POST',corpo);
+      _dealSel.clear();
+      await loadDeals(true);
+      dealNotice(`${r.done} negócio(s) alterado(s).`+(r.skipped?` ${r.skipped} não puderam ser alterados.`:''),r.skipped>0);
+    },
+  });
+}
+
+/* ══════ CONFIGURAR FUNIL ══════ */
+function stageRow(s={}){
+  return `<li data-id="${s.id||''}">
+    <label>Etapa<input data-c="name" maxlength="120" value="${esc(s.name||'')}"></label>
+    <label>Chance (%)<input data-c="win_probability" type="number" min="0" max="100" value="${s.win_probability??0}"></label>
+    <label>Parado após (dias)<input data-c="stale_days" type="number" min="1" max="3650" value="${s.stale_days??''}" placeholder="nunca"></label>
+    <span class="deal-row-act"><button type="button" class="btn-outline" aria-label="Subir etapa" onclick="moveStageRow(this,-1)">↑</button>
+      <button type="button" class="btn-outline" aria-label="Descer etapa" onclick="moveStageRow(this,1)">↓</button>
+      <button type="button" class="btn-outline deal-danger" onclick="removeStageRow(this)">Remover</button></span></li>`;
+}
+
+function moveStageRow(botao,passo){
+  const li=botao.closest('li'),outro=passo<0?li.previousElementSibling:li.nextElementSibling;
+  if(!outro)return;
+  if(passo<0)outro.before(li);else outro.after(li);
+  botao.focus();
+}
+
+function removeStageRow(botao){
+  const li=botao.closest('li'),lista=li.parentElement;
+  if(lista.children.length===1)return;
+  li.remove();
+  lista.querySelector('input').focus();
+}
+
+function addStageRow(){
+  const lista=document.getElementById('stage-rows');
+  if(lista.children.length>=20)return;
+  lista.insertAdjacentHTML('beforeend',stageRow());
+  lista.lastElementChild.querySelector('input').focus();
+}
+
+function openPipelineForm(){
+  const p=_board.pipeline;
+  dealDialog({
+    titulo:'Configurar funil',acao:'Salvar',largo:true,
+    campos:`<label>Nome do funil<input name="name" maxlength="120" required autofocus value="${esc(p.name)}"></label>
+      <ol id="stage-rows" class="stage-rows">${p.stages.map(stageRow).join('')}</ol>
+      <div class="deal-actions"><button type="button" class="btn-outline" onclick="addStageRow()">Adicionar etapa</button>
+        ${_board.pipelines.length>1?'<button type="button" class="btn-outline deal-danger" onclick="openPipelineDelete()">Excluir funil</button>':''}</div>`,
+    enviar:async form=>{
+      const name=form.elements.name.value.trim();
+      if(!name)throw _campoInvalido('name','Dê um nome ao funil.');
+      const invalido=(campo,msg)=>{campo.setAttribute('aria-invalid','true');campo.focus();throw new Error(msg);};
+      const stages=[...form.querySelectorAll('#stage-rows li')].map(li=>{
+        const c=k=>li.querySelector(`[data-c="${k}"]`);
+        if(!c('name').value.trim())invalido(c('name'),'Dê um nome a cada etapa.');
+        for(const k of ['win_probability','stale_days'])
+          if(!c(k).checkValidity()||(k==='win_probability'&&c(k).value===''))
+            invalido(c(k),k==='stale_days'?'Use de 1 a 3650 dias, ou deixe vazio.':'A chance vai de 0 a 100.');
+        return {id:Number(li.dataset.id)||null,name:c('name').value,
+          win_probability:Number(c('win_probability').value),stale_days:Number(c('stale_days').value)||null};
+      });
+      await funnelApi('/api/pipelines/'+p.id,'PUT',{name,stages});
+      await loadDeals(true);
+      dealNotice('Funil salvo.');
+    },
+  });
+}
+
+function openPipelineNew(){
+  dealDialog({
+    titulo:'Novo funil',acao:'Criar funil',
+    campos:`<label>Nome<input name="name" maxlength="120" required autofocus placeholder="Ex.: Parcerias"></label>
+      <p>Ele começa com quatro etapas, que você pode mudar depois.</p>`,
+    enviar:async form=>{
+      const name=form.elements.name.value.trim();
+      if(!name)throw _campoInvalido('name','Dê um nome ao funil.');
+      _dealPipe=(await funnelApi('/api/pipelines','POST',{name})).id;
+      clearDealFilter();
+    },
+  });
+}
+
+function openPipelineDelete(){
+  const p=_board.pipeline;
+  document.getElementById('deal-dialog').close();
+  dealDialog({
+    titulo:`Excluir o funil ${p.name}?`,acao:'Excluir',perigo:true,campos:'<p>Não dá para desfazer.</p>',
+    enviar:async()=>{await funnelApi('/api/pipelines/'+p.id,'DELETE');_dealPipe=null;await loadDeals();},
   });
 }
 
