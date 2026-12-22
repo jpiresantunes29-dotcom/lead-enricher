@@ -16,11 +16,11 @@ from pathlib import Path
 
 import requests
 
-# Pesos realmente usados em static/css/styles.css, static/landing/landing.css
+# Menor e maior peso usados (a fonte é variável: um arquivo cobre todos) em static/css/styles.css, static/landing/landing.css
 # e templates/legal_base.css.
 FAMILIES = {
-    "Inter": [400, 500, 600, 700],
-    "Plus Jakarta Sans": [400, 500, 600, 700, 800],
+    "Inter": (400, 700),
+    "Plus Jakarta Sans": (400, 800),
 }
 SUBSETS = ("latin", "latin-ext")  # latin-ext cobre nomes de decisores estrangeiros
 
@@ -33,8 +33,8 @@ CHROME_UA = (
 OUT_DIR = Path(__file__).resolve().parent.parent / "static" / "fonts"
 
 
-def google_css(family: str, weights: list[int]) -> str:
-    spec = f"{family.replace(' ', '+')}:wght@{';'.join(str(w) for w in weights)}"
+def google_css(family: str, weights: tuple[int, int]) -> str:
+    spec = f"{family.replace(' ', '+')}:wght@{weights[0]}..{weights[1]}"
     # URL montada à mão: `params` faria escape do '+' da família e o Google devolve 400.
     resp = requests.get(
         f"https://fonts.googleapis.com/css2?family={spec}&display=swap",
@@ -45,8 +45,8 @@ def google_css(family: str, weights: list[int]) -> str:
     return resp.text
 
 
-def local_name(family: str, weight: str, subset: str) -> str:
-    return f"{family.lower().replace(' ', '-')}-{subset}-{weight}.woff2"
+def local_name(family: str, subset: str) -> str:
+    return f"{family.lower().replace(' ', '-')}-{subset}.woff2"
 
 
 def main() -> None:
@@ -60,11 +60,10 @@ def main() -> None:
         for subset, corpo in re.findall(r"/\*\s*([\w-]+)\s*\*/\s*(@font-face\s*{[^}]*})", css):
             if subset not in SUBSETS:
                 continue
-            weight = re.search(r"font-weight:\s*(\d+)", corpo).group(1)
             url = re.search(r"url\((https://[^)]+\.woff2)\)", corpo).group(1)
             unicode_range = re.search(r"unicode-range:\s*([^;]+);", corpo).group(1)
 
-            arquivo = local_name(family, weight, subset)
+            arquivo = local_name(family, subset)
             binario = requests.get(url, headers={"User-Agent": CHROME_UA}, timeout=30)
             binario.raise_for_status()
             (OUT_DIR / arquivo).write_bytes(binario.content)
@@ -74,7 +73,7 @@ def main() -> None:
                 "@font-face{"
                 f"font-family:'{family}';"
                 "font-style:normal;"
-                f"font-weight:{weight};"
+                f"font-weight:{weights[0]} {weights[1]};"
                 "font-display:swap;"
                 f"src:url('/static/fonts/{arquivo}') format('woff2');"
                 f"unicode-range:{unicode_range};"

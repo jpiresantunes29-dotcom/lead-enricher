@@ -143,6 +143,9 @@ def _usable_linkedin(href: str) -> Optional[str]:
     # company/acme" em outro. Gravar a variante fazia a mesma empresa
     # aparecer com dois links diferentes (e quebrar a deduplicação no CRM).
     slug = unquote(match.group("slug")).strip("/").lower()
+    # O site é de terceiros: aspas ou espaço disfarçados virariam código na tela.
+    if not re.fullmatch(r"[\w.&%-]+", slug):
+        return None
     return linkedin_page_url(match.group("kind").lower(), slug)
 
 

@@ -182,7 +182,7 @@ class DecisionMaker(Base):
     __tablename__ = "decision_makers"
 
     id = Column(Integer, primary_key=True, index=True)
-    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=False)
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=False, index=True)
     name = Column(String(255))
     title_searched = Column(String(255))
     title_found = Column(String(500))
@@ -191,6 +191,7 @@ class DecisionMaker(Base):
     probable_emails = Column(JSON)  # lista de {email, status}
     match_confidence = Column(String(20))  # high | medium | low
     phone = Column(String(100))
+    whatsapp = Column(Boolean)  # None = ainda não se sabe
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     # ── Contato vindo da Lusha Prospecting ──────────────────────────────────
@@ -1036,6 +1037,7 @@ class Contact(Base):
     name = Column(String(200), nullable=False)
     email = Column(String(254))
     phone_e164 = Column(String(20))
+    whatsapp = Column(Boolean)  # None = ainda não se sabe
     cpf = Column(String(11))
     job_title = Column(String(120))
     source = Column(String(60), nullable=False, default="manual")

@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 *.db
 replica/screens/
+
+# Base de empresas da Receita (gigabytes, montada por scripts/base_cnpj.py)
+dados/

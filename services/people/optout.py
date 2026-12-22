@@ -190,7 +190,8 @@ def blocked_hashes(db: Session, pairs: Iterable[tuple]) -> set:
             digests[digest] = (kind, value)
     if not digests:
         return set()
-    rows = db.query(OptOut.value_hash).filter(OptOut.value_hash.in_(list(digests))).all()
+    rows = db.query(OptOut.value_hash).filter(
+        OptOut.value_hash.in_(list(digests)), OptOut.status == STATUS_CONFIRMED).all()
     return {r[0] for r in rows}
 
 
@@ -200,7 +201,7 @@ def purge(db: Session, kind: str, value: str) -> int:
     O bloqueio por hash impede a reentrada por outra fonte. Não commita.
     Devolve quantos registros foram removidos.
     """
-    from models.database import PersonEmail, PersonPhone, Person
+    from models.database import Booking, Person, PersonEmail, PersonPhone
 
     canonical = normalize(kind, value)
     if not canonical:
@@ -211,10 +212,14 @@ def purge(db: Session, kind: str, value: str) -> int:
         removed = db.query(PersonEmail).filter(
             PersonEmail.email == canonical
         ).delete(synchronize_session=False)
+        removed += db.query(Booking).filter(
+            Booking.email == canonical).delete(synchronize_session=False)
     elif kind == "phone":
         removed = db.query(PersonPhone).filter(
             PersonPhone.e164 == canonical
         ).delete(synchronize_session=False)
+        removed += db.query(Booking).filter(
+            Booking.phone == canonical).delete(synchronize_session=False)
     elif kind == "linkedin":
         person = db.query(Person).filter(Person.linkedin_slug == canonical).first()
         if person:

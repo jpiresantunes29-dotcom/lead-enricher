@@ -1,1 +1,35 @@
-/* Verificação em duas etapas (Configurações). */
+/* ══════ DUAS ETAPAS ══════ */
+.mfa-tela{
+  position:fixed;inset:0;z-index:1000;overflow-y:auto;
+  display:flex;padding:var(--space-4);background:var(--bg);color:var(--text);
+}
+.mfa-caixa{
+  margin:auto;width:100%;max-width:380px;display:flex;flex-direction:column;gap:var(--space-3);
+  padding:var(--space-5);background:var(--bg-2);
+  border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);
+}
+.mfa-titulo{font-family:var(--font-head);font-size:20px;line-height:1.25;margin:0}
+.mfa-cartao{display:flex;flex-direction:column;align-items:stretch;gap:var(--space-3);min-width:0}
+.mfa-campo{margin-top:var(--space-3);max-width:240px}
+.mfa-codigo{font-family:monospace;font-size:20px;letter-spacing:.25em;border-color:var(--border-input)}
+.mfa-estado{margin:0;font-weight:600;color:var(--text-2)}
+.mfa-ligada{color:var(--ok)}
+.mfa-alerta{
+  margin:0;padding:var(--space-3);border-radius:var(--radius-md);font-size:12.5px;
+  color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-border);
+}
+.mfa-lista{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2)}
+.mfa-lista li{
+  display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap;
+  padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md);
+}
+.mfa-nome{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;font-size:13px}
+.mfa-nome small{color:var(--text-3)}
+/* Fundo claro fixo nos dois temas: a câmera precisa do contraste do QR. */
+.mfa-qr{width:100%;max-width:200px;height:auto;align-self:flex-start;background:white;padding:var(--space-2);border-radius:var(--radius-md)}
+.mfa-segredo{
+  display:block;padding:var(--space-3);overflow-wrap:anywhere;user-select:all;
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);
+}
+.mfa-ajuda summary{cursor:pointer;font-size:13px;color:var(--accent-text)}
+.mfa-cartao :focus-visible,.mfa-caixa :focus-visible{outline:2px solid var(--accent);outline-offset:2px}

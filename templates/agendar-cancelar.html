@@ -1,0 +1,31 @@
+{% extends "publica.html" %}
+{% block titulo %}{% if reserva %}Sua reunião{% else %}Reserva não encontrada{% endif %}{% endblock %}
+{% block conteudo %}
+{% if not reserva %}
+<div class="pub-cartao">
+  <h1>Reserva não encontrada</h1>
+  <p class="pub-sub">Confira o link que você recebeu.</p>
+</div>
+{% else %}
+<div class="pub-cartao" id="ag-cancela" data-token="{{ token }}">
+  <h1>{{ titulo }}</h1>
+  <p class="pub-sub">Com {{ pessoa }}</p>
+  <p>{{ quando }} (horário de Brasília)<span id="ag-local" data-inicio="{{ inicio }}"></span></p>
+  {% if reserva.status == "cancelled" %}
+  <p class="pub-erro">Esta reunião foi cancelada.</p>
+  {% elif passada %}
+  <p class="pub-sub">Esta reunião já passou.</p>
+  {% else %}
+  <div id="ag-acoes">
+    <p><a href="/agendar/cancelar/{{ token }}/convite.ics">Baixar para o calendário</a></p>
+    <button type="button" class="pub-btn" id="ag-cancelar">Cancelar reunião</button>
+    <p class="pub-erro" id="ag-erro" role="alert" hidden></p>
+  </div>
+  <p class="pub-ok" id="ag-cancelada" role="status" tabindex="-1" hidden>Reunião cancelada.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block script %}
+<script src="/static/js/agendar-publico.js?v=1"></script>
+{% endblock %}
