@@ -659,13 +659,16 @@ async function loadFollowups(){
       const when=due?due.toLocaleString('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'sem data';
       const kind=STEP_LABELS[a.step]||(a.type==='meeting'?'Reunião':'Retornar contato');
       const empresa=nomes[a.lead_id]||`Lead #${a.lead_id}`;
+      const origem=a.deal_id
+        ? `<a class="fu-lead" href="#negocio-${a.deal_id}" title="Abrir o negócio">${esc(a.deal_title||'Negócio')}</a>`
+        : `<button class="fu-lead" onclick="loadLeadIntoView(${a.lead_id})" title="Abrir a ficha da empresa">${logoHtml(dominios[a.lead_id],empresa,'sm')}${esc(empresa)}</button>`;
       const ics=a.type==='meeting'
         ? `<button class="fu-btn" onclick="downloadIcs(${a.id})" title="Baixar convite de calendário (.ics)">Convite .ics</button>`
         : '';
       return `<tr class="fu-tr${isLate?' late':''}">
         <td class="fu-td-check"><button class="fu-check" onclick="completeActivity(${a.id})" title="Concluir: marcar como resolvido e tirar da fila" aria-label="Concluir ${esc(kind)}"></button></td>
         <td class="fu-td-task"><span class="fu-kind">${esc(kind)}</span>${a.notes?`<span class="fu-notes">${esc(a.notes)}</span>`:''}</td>
-        <td><button class="fu-lead" onclick="loadLeadIntoView(${a.lead_id})" title="Abrir a ficha da empresa">${logoHtml(dominios[a.lead_id],empresa,'sm')}${esc(empresa)}</button></td>
+        <td>${origem}</td>
         <td class="fu-when${isLate?' late':''}">${KB_IC.data}${when}</td>
         <td class="fu-td-act">${ics}</td>
       </tr>`;
@@ -682,7 +685,7 @@ async function loadFollowups(){
     body.innerHTML=`<div class="panel">
       <div class="fu-head">${tags}</div>
       <div class="tbl-scroll"><table class="lead-tbl fu-tbl">
-        <thead><tr><th></th><th>Tarefa</th><th>Empresa</th><th>Prazo</th><th></th></tr></thead>
+        <thead><tr><th></th><th>Tarefa</th><th>Empresa ou negócio</th><th>Prazo</th><th></th></tr></thead>
         <tbody>${secao('Atrasadas',grupos.late,true)}${secao('Hoje',grupos.today,false)}${secao('Amanhã',grupos.tomorrow,false)}${secao('Próximos dias',grupos.later,false)}</tbody>
       </table></div>
     </div>`;
