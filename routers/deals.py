@@ -25,6 +25,7 @@ from services.empresas import empresa_parecida, nova_empresa, validar_site
 from services.entrada import sem_nulo, texto
 from services.equipe import atualizar_identidade, membros_da_organizacao, nome_do_membro
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
+from services.filtros import aplicar_filtro, filtro_pedido
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -456,9 +457,11 @@ def filtros_do_quadro(
     attention: Optional[Literal["overdue", "no_task", "stale"]] = Query(None),
     tag_id: Optional[int] = Query(None),
     owner_id: Annotated[str, Query(max_length=36), AfterValidator(sem_nulo)] = "",
+    filtro_json: Optional[str] = Query(None, alias="filter", max_length=12000),
+    filter_id: Optional[int] = Query(None, ge=1, le=2 ** 31 - 1),
 ) -> dict:
     return dict(q=q.strip(), min_cents=min_cents, max_cents=max_cents, attention=attention,
-                tag_id=tag_id, owner_id=owner_id)
+                tag_id=tag_id, owner_id=owner_id, filter=filtro_json, filter_id=filter_id)
 
 
 def consulta_de_negocios(db: Session, membro: Member, funil: Pipeline, f: dict) -> Consulta:
@@ -479,7 +482,8 @@ def consulta_de_negocios(db: Session, membro: Member, funil: Pipeline, f: dict) 
         consulta = consulta.filter(Deal.tags.any(Tag.id == f["tag_id"]))
     if f["owner_id"]:
         consulta = consulta.filter(Deal.owner_id == dono_do_filtro(membro, f["owner_id"]))
-    return consulta
+    filtro, f["warnings"] = filtro_pedido("deal", f["filter"], f["filter_id"], membro, db)
+    return aplicar_filtro(consulta, "deal", filtro, membro, db)
 
 
 def dono_do_filtro(membro: Member, owner_id: str) -> str:
@@ -524,7 +528,7 @@ def quadro(
     return {"pipeline": _saida_do_funil(funil),
             "pipelines": [_saida_do_funil(p) for p in funis],
             "totals": totais, "forecast_cents": int(previsto or 0) // 100,
-            "can_configure": membro.role == "admin",
+            "can_configure": membro.role == "admin", "filter_warnings": filtros["warnings"],
             "deals": [_saida(db, n, proximas.get(n.id), nomes) for n in negocios]}
 
 

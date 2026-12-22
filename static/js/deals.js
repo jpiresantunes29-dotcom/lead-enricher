@@ -6,7 +6,7 @@ const DEAL_STATUS={open:'Abertos',won:'Ganhos',lost:'Perdidos'};
 let _dealStatus='open';
 let _dealView=localStorage.getItem('le_deals_view')==='list'?'list':'board';
 let _dealPipe=null;
-const DEAL_NOFILTER={q:'',min:'',max:'',attention:'',tag:'',owner:''};
+const DEAL_NOFILTER={q:'',min:'',max:'',attention:'',tag:'',owner:'',adv:null};
 let _dealFilter={...DEAL_NOFILTER};
 let _dealSel=new Set();
 let _dealSort={campo:'',asc:true};
@@ -96,6 +96,7 @@ async function loadDeals(silencioso=false){
   if(f.attention)p.set('attention',f.attention);
   if(f.tag)p.set('tag_id',f.tag);
   if(f.owner)p.set('owner_id',f.owner);
+  filterQuery(p,f.adv?.definition,f.adv?.saved);
   if(parseMoney(f.min))p.set('min_cents',parseMoney(f.min));
   if(f.max&&parseMoney(f.max)!==null)p.set('max_cents',parseMoney(f.max));
   try{
@@ -130,9 +131,14 @@ function applyDealFilter(form){
     c.toggleAttribute('aria-invalid',ruim);
     if(ruim){c.setAttribute('aria-invalid','true');dealNotice('Valor inválido. Use o formato 2.500,00.',true);c.focus();return;}
   }
-  _dealFilter={q:v('q'),min:v('min'),max:v('max'),attention:v('attention'),tag:v('tag'),owner:v('owner')};
+  _dealFilter={q:v('q'),min:v('min'),max:v('max'),attention:v('attention'),tag:v('tag'),owner:v('owner'),adv:_dealFilter.adv};
   loadDeals();
 }
+function setDealAdvanced(definition,saved){
+  _dealFilter.adv=definition?{definition,saved}:null;_dealSel.clear();
+  return loadDeals();
+}
+const openDealAdvanced=()=>openFilterBuilder({entity:'deal',...(_dealFilter.adv||{}),onApply:setDealAdvanced});
 function clearDealFilter(){_dealFilter={...DEAL_NOFILTER};loadDeals();}
 
 /* Avisos do cartão: tarefa e tempo parado na etapa. */
@@ -281,7 +287,7 @@ function renderDeals(){
   }else corpo=_dealView==='list'?dealList():dealBoard();
   const oculto=totals[_dealStatus].count-deals.length;
   document.getElementById('negocios-body').innerHTML=
-    `${dealToolbar()}<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}
+    `${dealToolbar()}${filterBar({adv:_dealFilter.adv,entity:'deal',warnings:_board.filter_warnings,abrir:'openDealAdvanced()',tirar:'setDealAdvanced(null)'})}<div class="deal-tabs" role="group" aria-label="Situação dos negócios">${abas}
       ${_dealStatus==='open'&&totals.open.count?`<span class="deal-prev" title="Cada valor multiplicado pela chance da etapa">Previsão de vendas <strong>${dealMoney(forecast_cents)}</strong></span>`:''}</div>
      ${oculto>0?`<p class="view-note">Mostrando os ${deals.length} mais recentes de ${totals[_dealStatus].count}. Use os filtros para ver os demais.</p>`:''}${corpo}`;
 }

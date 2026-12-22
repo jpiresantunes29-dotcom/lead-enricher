@@ -1,0 +1,48 @@
+/* Filtro avançado (static/js/filters.js). Base em styles.css (.deal-dialog, .deal-actions). */
+.filter-body{display:grid;gap:var(--space-3);min-width:0}
+.filter-body label{min-width:0;color:var(--text-2)}
+.filter-body p{overflow-wrap:anywhere}
+.filter-body .deal-muted,#filter-status{color:var(--text-2)}
+#filter-status:empty{display:none}
+
+/* ── Na listagem ── */
+.filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-bottom:var(--space-3)}
+.filter-use{flex:0 1 auto;min-width:0;color:var(--text-2);overflow-wrap:anywhere}
+.filter-bar :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.filter-bar~.filter-warn{margin-bottom:var(--space-3)}
+
+/* ── Filtros salvos ── */
+.filter-saved{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2)}
+.filter-saved label{flex:1 1 240px}
+.filter-saved .btn-outline{min-height:40px}
+.filter-panel{
+  display:grid;gap:var(--space-3);padding:var(--space-3);
+  border:1px solid var(--accent-border);border-radius:var(--radius-md);background:var(--accent-bg);
+}
+.filter-warn{
+  margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--warn-border);
+  border-radius:var(--radius-md);background:var(--warn-bg);color:var(--warn);
+}
+
+/* ── Grupos e condições ── */
+.filter-group{
+  display:grid;gap:var(--space-3);min-width:0;margin:0;padding:var(--space-3);
+  border:1px solid var(--border-2);border-radius:var(--radius-md);
+}
+.filter-group legend{padding:0 var(--space-1);font-weight:600}
+.filter-join{max-width:320px}
+.filter-body .filter-between{text-align:center;font-weight:600;color:var(--text-2)}
+.filter-row{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) auto;
+  gap:var(--space-2);align-items:end;
+}
+.filter-row+.filter-row{padding-top:var(--space-3);border-top:1px solid var(--border)}
+.filter-row>button{grid-column:-2;min-height:40px}
+.filter-values{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}
+
+@media(max-width:640px){
+  .filter-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .filter-values{grid-column:1/-1}
+  .filter-row>button{grid-column:1/-1;justify-self:end}
+  .filter-join{max-width:none}
+}
