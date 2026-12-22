@@ -183,9 +183,9 @@ def today_followups(
     today_date = datetime.now(UTC).date()
     acts = (
         db.query(Activity, Lead.domain, Lead.company_name)
-        .join(Lead, Activity.lead_id == Lead.id)
+        .outerjoin(Lead, Activity.lead_id == Lead.id)
         .filter(
-            Lead.user_id == user_id,
+            Activity.user_id == user_id,
             # Follow-ups derivados pelas regras nascem como type=task;
             # reuniões como type=meeting. Não existe type="followup". A
             # cadência também agenda ligações (call) e e-mails de aquecimento.

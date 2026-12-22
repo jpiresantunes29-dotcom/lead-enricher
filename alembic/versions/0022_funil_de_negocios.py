@@ -54,7 +54,11 @@ def upgrade() -> None:
                   sa.ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False),
         sa.Column("name", sa.String(120), nullable=False),
         sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("win_probability", sa.Integer(), nullable=False),
+        sa.Column("stale_days", sa.Integer()),
         *_datas(),
+        sa.CheckConstraint("win_probability BETWEEN 0 AND 100", name="ck_stages_probability"),
+        sa.CheckConstraint("stale_days > 0", name="ck_stages_stale_days"),
         sa.UniqueConstraint("pipeline_id", "position", name="uq_stage_position"),
     )
     op.create_table(
@@ -71,6 +75,7 @@ def upgrade() -> None:
         sa.Column("currency", sa.String(3), nullable=False),
         sa.Column("status", sa.String(10), nullable=False),
         sa.Column("lost_reason", sa.String(300)),
+        sa.Column("stage_since", sa.DateTime(timezone=True), nullable=False),
         sa.Column("closed_at", sa.DateTime(timezone=True)),
         *_datas(),
         sa.CheckConstraint("status IN ('open','won','lost')", name="ck_deals_status"),
@@ -93,11 +98,24 @@ def upgrade() -> None:
     )
     op.create_index("ix_deal_events_deal_id", "deal_events", ["deal_id"])
 
+    with op.batch_alter_table("activities") as lote:
+        lote.alter_column("lead_id", existing_type=sa.Integer(), nullable=True)
+        lote.add_column(sa.Column("deal_id", sa.Integer()))
+        lote.create_foreign_key("activities_deal_id_fkey", "deals", ["deal_id"], ["id"],
+                                ondelete="CASCADE")
+        lote.create_index("ix_activities_deal_id", ["deal_id"])
+
     if op.get_bind().dialect.name == "postgresql":
         for tabela in TABELAS:
             op.execute(f"ALTER TABLE public.{tabela} ENABLE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
+    op.execute("DELETE FROM activities WHERE lead_id IS NULL")
+    with op.batch_alter_table("activities") as lote:
+        lote.drop_index("ix_activities_deal_id")
+        lote.drop_constraint("activities_deal_id_fkey", type_="foreignkey")
+        lote.drop_column("deal_id")
+        lote.alter_column("lead_id", existing_type=sa.Integer(), nullable=False)
     for tabela in reversed(TABELAS):
         op.drop_table(tabela)
