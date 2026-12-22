@@ -22,6 +22,7 @@ import secrets
 from datetime import timedelta, UTC
 from typing import Iterable, List, Optional, Tuple
 
+from sqlalchemy import String, cast, null
 from sqlalchemy.orm import Session
 
 from models.database import OptOut, utcnow
@@ -201,7 +202,7 @@ def purge(db: Session, kind: str, value: str) -> int:
     O bloqueio por hash impede a reentrada por outra fonte. Não commita.
     Devolve quantos registros foram removidos.
     """
-    from models.database import Booking, Person, PersonEmail, PersonPhone
+    from models.database import Booking, Person, PersonEmail, PersonPhone, Reveal
 
     canonical = normalize(kind, value)
     if not canonical:
@@ -229,6 +230,14 @@ def purge(db: Session, kind: str, value: str) -> int:
             removed += db.query(PersonPhone).filter(
                 PersonPhone.person_id == person.id
             ).delete(synchronize_session=False)
+    if kind in ("email", "phone"):
+        removed += db.query(Reveal).filter(
+            cast(Reveal.contacts, String).contains(canonical, autoescape=True)
+        ).update({Reveal.contacts: null()}, synchronize_session=False)
+    elif person:
+        removed += db.query(Reveal).filter(
+            Reveal.person_id == person.id, Reveal.contacts.isnot(None)
+        ).update({Reveal.contacts: null()}, synchronize_session=False)
     return removed
 
 

@@ -21,6 +21,7 @@ from models.database import Company, Lead
 from services._ddg import search_multi
 from services._utils import normalize_domain
 from services.email_verifier import has_mx
+from services.empresas import visiveis
 from .identity import strip_accents
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ def from_database(db: Session, company_name: Optional[str] = None,
     Resolve pelo que já está no banco — sem rede, milissegundos.
 
     `Company` é global por definição (é o banco de contatos do produto), mas
-    `Lead` pertence a UM usuário: consultá-lo sem filtro deixava a pesquisa de
+    `Lead` pertence a UMA equipe: consultá-lo sem filtro deixava a pesquisa de
     uma conta responder pela outra. Sem `user_id`, os leads ficam fora da
     busca.
     """
@@ -93,7 +94,7 @@ def from_database(db: Session, company_name: Optional[str] = None,
             lead = (
                 db.query(Lead)
                 .filter(
-                    Lead.user_id == user_id,
+                    visiveis(user_id),
                     # Instituição de ensino fica em /school/ — procurar só em
                     # /company/ não acharia o lead já gravado.
                     or_(
@@ -120,7 +121,7 @@ def from_database(db: Session, company_name: Optional[str] = None,
             lead = (
                 db.query(Lead)
                 .filter(
-                    Lead.user_id == user_id,
+                    visiveis(user_id),
                     func.lower(Lead.company_name) == name.lower(),
                     Lead.domain.isnot(None),
                 )

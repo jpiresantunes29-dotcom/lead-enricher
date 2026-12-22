@@ -587,6 +587,7 @@ class Reveal(Base):
     found_email = Column(Boolean, default=False)
     found_phone = Column(Boolean, default=False)
     provider_chain = Column(JSON)                 # ["cache", "pattern+smtp", "cnpj"]
+    contacts = Column(JSON(none_as_null=True))    # o que ESTA pessoa pagou para ver
     cost_usd = Column(Float, default=0.0)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 

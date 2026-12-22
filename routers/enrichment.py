@@ -12,10 +12,12 @@ from models.schemas import (
 )
 from services import enrichment_service
 from services.decision_finder import find_decision_makers
+from services.empresas import empresa_visivel, visiveis
 from services.providers import lusha, lusha_prospecting
 from middleware.auth import get_current_user
 from middleware.limites import limiter
 from routers.auth import get_or_create_profile
+from routers.deals import membro_atual
 from routers.extension import _lusha_key_utilizavel
 
 logger = logging.getLogger(__name__)
@@ -23,7 +25,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["enrichment"])
 
 
-@router.post("/enrich", response_model=EnrichResponse)
+@router.post("/enrich", response_model=EnrichResponse, dependencies=[Depends(membro_atual)])
 @limiter.limit("10/minute")
 def enrich(
     request: Request,
@@ -54,7 +56,8 @@ def enrich(
     )
 
 
-@router.post("/leads/{lead_id}/enrich", response_model=EnrichResponse)
+@router.post("/leads/{lead_id}/enrich", response_model=EnrichResponse,
+             dependencies=[Depends(membro_atual)])
 @limiter.limit("120/minute")
 def enrich_existing_lead(
     request: Request,
@@ -70,7 +73,7 @@ def enrich_existing_lead(
     minuto existe para a fila rodar várias em paralelo.
     """
     user_id = current_user.get("sub")
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 
@@ -90,7 +93,7 @@ def enrich_existing_lead(
     )
 
 
-@router.post("/decisores", response_model=DecisoresResponse)
+@router.post("/decisores", response_model=DecisoresResponse, dependencies=[Depends(membro_atual)])
 @limiter.limit("20/minute")
 def buscar_decisores(
     request: Request,
@@ -102,7 +105,7 @@ def buscar_decisores(
         raise HTTPException(status_code=422, detail="Informe pelo menos um cargo.")
 
     user_id = current_user.get("sub")
-    lead = db.query(Lead).filter(Lead.id == body.lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, body.lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 
@@ -208,7 +211,8 @@ def _contato_lusha_para_dm(lead_id: int, c: dict) -> DecisionMaker:
     )
 
 
-@router.get("/leads/{lead_id}/contacts", response_model=ContatosResponse)
+@router.get("/leads/{lead_id}/contacts", response_model=ContatosResponse,
+            dependencies=[Depends(membro_atual)])
 @limiter.limit("30/minute")
 def contatos_da_empresa(
     request: Request,
@@ -234,7 +238,7 @@ def contatos_da_empresa(
     revelado nesta chamada — para isso existe o /reveal, um contato por vez.
     """
     user_id = current_user.get("sub")
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
 
@@ -338,28 +342,27 @@ def contatos_da_empresa(
         if r.get("linkedin_url") and "linkedin.com/in/" in r.get("linkedin_url", "").lower()
     ]
 
-    db.query(DecisionMaker).filter(
-        DecisionMaker.lead_id == lead.id,
-        DecisionMaker.source == "free",
-    ).delete(synchronize_session=False)
-
+    # Reabrir a ficha não pode apagar o que a equipe já sabe da pessoa
+    # (telefone, resposta do WhatsApp, contato principal).
+    antigos = {dm.linkedin_url: dm for dm in db.query(DecisionMaker).filter(
+        DecisionMaker.lead_id == lead.id, DecisionMaker.source == "free")}
     salvos = []
     for r in achados:
-        dm = DecisionMaker(
-            lead_id=lead.id,
-            name=r.get("name"),
-            title_searched=r.get("title_searched"),
-            title_found=r.get("title_found"),
-            snippet=r.get("snippet"),
-            linkedin_url=r.get("linkedin_url"),
-            probable_emails=r.get("probable_emails"),
-            match_confidence=r.get("match_confidence"),
-            phone=r.get("phone"),
-            revealed=False,
-            source="free",
-        )
-        db.add(dm)
+        dm = antigos.pop(r.get("linkedin_url"), None)
+        if dm is None:
+            dm = DecisionMaker(lead_id=lead.id, name=r.get("name"),
+                               linkedin_url=r.get("linkedin_url"), revealed=False, source="free")
+            db.add(dm)
+        for campo in ("title_searched", "title_found", "snippet", "probable_emails",
+                      "match_confidence", "phone"):
+            if not getattr(dm, campo):
+                setattr(dm, campo, r.get(campo))
         salvos.append(dm)
+    for dm in antigos.values():
+        if dm.phone or dm.whatsapp is not None or dm.is_primary:
+            salvos.append(dm)
+        else:
+            db.delete(dm)
 
     db.commit()
     for dm in salvos:
@@ -389,7 +392,8 @@ def contatos_da_empresa(
     )
 
 
-@router.post("/decision-makers/{dm_id}/reveal", response_model=RevelarResponse)
+@router.post("/decision-makers/{dm_id}/reveal", response_model=RevelarResponse,
+             dependencies=[Depends(membro_atual)])
 @limiter.limit("30/minute")
 def revelar_contato(
     request: Request,
@@ -410,7 +414,9 @@ def revelar_contato(
     dm = (
         db.query(DecisionMaker)
         .join(Lead, DecisionMaker.lead_id == Lead.id)
-        .filter(DecisionMaker.id == dm_id, Lead.user_id == user_id)
+        .filter(DecisionMaker.id == dm_id, visiveis(user_id))
+        # Dois cliques juntos pagariam duas vezes: o segundo espera o primeiro.
+        .with_for_update(of=DecisionMaker)
         .first()
     )
     if not dm:

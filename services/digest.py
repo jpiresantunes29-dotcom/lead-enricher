@@ -12,8 +12,9 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from models.database import Conversation, Lead, Profile, WaMessage, utcnow
+from models.database import Conversation, Lead, Member, Profile, WaMessage, utcnow
 from services import mailer
+from services.empresas import visiveis
 from services.wa import gate
 
 logger = logging.getLogger(__name__)
@@ -24,9 +25,10 @@ JANELA_HORAS = 24
 
 
 def _resumo_do_usuario(db: Session, user_id: str, desde) -> dict:
+    # O resumo é da pessoa: conta o que ela cadastrou, não o que a equipe cadastrou.
     novos_leads = (
         db.query(Lead)
-        .filter(Lead.user_id == user_id, Lead.created_at >= desde)
+        .filter(Lead.user_id == user_id, visiveis(user_id), Lead.created_at >= desde)
         .count()
     )
 
@@ -114,7 +116,10 @@ def enviar_para_todos(db: Session) -> dict:
     desde = utcnow() - timedelta(hours=JANELA_HORAS)
     perfis = (
         db.query(Profile)
-        .filter(Profile.digest_diario.is_(True), Profile.email.isnot(None))
+        .outerjoin(Member, Member.user_id == Profile.id)
+        # Desativado na equipe não recebe mais nada dela.
+        .filter(Profile.digest_diario.is_(True), Profile.email.isnot(None),
+                Member.active.isnot(False))
         .all()
     )
 

@@ -2,7 +2,8 @@
 A organização de cada usuário.
 
 Quem ainda não tem uma ganha a sua no primeiro acesso ao funil, já com o funil
-padrão: a tela nunca abre pedindo configuração antes do primeiro negócio.
+padrão: a tela nunca abre pedindo configuração antes do primeiro negócio. As
+empresas que a pessoa já tinha entram na organização na mesma transação.
 """
 import uuid
 
@@ -10,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.database import Member, Org, Pipeline, Stage
+from services.empresas import adotar_empresas
 
 FUNIL_PADRAO = "Vendas"
 #: Nome, chance de fechar (%) e dias até o negócio contar como parado.
@@ -37,6 +39,8 @@ def membro_do_usuario(db: Session, user_id: str) -> Member:
     db.add(Member(user_id=user_id, org_id=org.id, role="admin"))
     db.add(Pipeline(org_id=org.id, name=FUNIL_PADRAO, stages=etapas_padrao()))
     try:
+        db.flush()
+        adotar_empresas(db, user_id, org.id)
         db.commit()
     except IntegrityError:
         # Outra requisição do mesmo usuário criou a organização antes.

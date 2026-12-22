@@ -20,18 +20,20 @@ from models.schemas import (
 from services.activity_rules import (
     apply_rules, build_ics, ACTIVITY_TYPES, CALL_OUTCOMES,
 )
-from routers.deals import negocio_para_editar, sem_nulo, utc_na_saida
+from routers.deals import membro_atual, negocio_para_editar, sem_nulo, utc_na_saida
 from services import cadence
 from services.atividades import Prazo, sem_negocio_encerrado
 from services.busca import contem
+from services.empresas import empresa_visivel
 from services.exporter import _sanitize
 from middleware.auth import get_current_user
 
-router = APIRouter(prefix="/api", tags=["activities"])
+# Quem foi desativado da equipe recebe 403 em todas as rotas daqui.
+router = APIRouter(prefix="/api", tags=["activities"], dependencies=[Depends(membro_atual)])
 
 
 def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
@@ -274,7 +276,7 @@ def update_activity(
         act.notes = body.notes
     if concluiu_agora and act.step:
         # Fim do ciclo de aquecimento reabre o próximo (o laço do fluxograma).
-        lead = db.query(Lead).filter(Lead.id == act.lead_id).first()
+        lead = empresa_visivel(db, act.user_id, act.lead_id)
         if lead:
             cadence.ao_concluir(db, act, lead)
     db.commit()
@@ -292,7 +294,7 @@ def download_ics(
     act = _get_user_activity(db, activity_id, current_user.get("sub"))
     if not act.due_at:
         raise HTTPException(status_code=422, detail="Atividade sem data agendada.")
-    lead = db.query(Lead).filter(Lead.id == act.lead_id).first()
+    lead = empresa_visivel(db, current_user.get("sub"), act.lead_id)
     content = build_ics(act, lead)
     return Response(
         content=content,

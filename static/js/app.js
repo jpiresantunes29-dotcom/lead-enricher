@@ -44,7 +44,9 @@ async function getToken(){
 async function authFetch(url,opts={}){
   const token=await getToken();
   if(!token){openAuthModal();throw new Error('not_authenticated');}
-  return fetch(url,{...opts,headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`,...(opts.headers||{})}});
+  const resp=await fetch(url,{...opts,headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`,...(opts.headers||{})}});
+  if(resp.status===403&&resp.headers?.get('X-Duas-Etapas'))Mfa.pedirCodigo(_sb);
+  return resp;
 }
 
 /* Traduz a recusa do servidor para uma frase que diz o que fazer. Sem isto o
@@ -77,6 +79,7 @@ async function _diagnosticoDeLogin(){
    chama precisa saber a diferença entre "logado" e "logou no provedor mas o
    backend não reconhece". */
 async function loadProfile(){
+  if(!await Mfa.conferirEntrada(_sb)){_profile=null;updateNavUser();return false;}
   let resp;
   try{
     resp=await authFetch('/api/me');
@@ -369,6 +372,7 @@ function _erroDeRetornoOAuth(){
 }
 
 async function signOut(){
+  if(typeof notifSair==='function')await notifSair();
   await _sb.auth.signOut();
   _profile=null;_integr=null;currentLeadId=null;
   hideResults();hideError();
@@ -616,13 +620,22 @@ async function enrich(){
   if(!domain){showError('Digite o site da empresa, como nubank.com.br.');return;}
   const token=await getToken();
   if(!token){openAuthModal();return;}
+  document.getElementById('cnpj-busca')?.remove();
+  if(/^[0-9a-z]{2}\.?[0-9a-z]{3}\.?[0-9a-z]{3}\/?[0-9a-z]{4}-?\d{2}$/i.test(domain)){
+    hideError();hideResults();
+    const alvo=document.createElement('div');
+    alvo.id='cnpj-busca';
+    document.getElementById('search-layout').after(alvo);
+    cnpjCard(alvo,{cnpj:domain.toUpperCase()});
+    return;
+  }
   setLoading(true);hideError();hideResults();startLoad();
   try{
     const resp=await authFetch('/api/enrich',{method:'POST',body:JSON.stringify({domain})});
     const json=await resp.json();
     if(!resp.ok){showError(json.detail||'Não foi possível analisar este site. Tente de novo.');return;}
     if(!json.success||!json.data){showError(json.message||'Não foi possível coletar dados.');return;}
-    renderResult(json.data);
+    renderResult(json.data,true);
     if(json.data.id)history.replaceState(null,'','#lead-'+json.data.id);
   }catch(e){
     if(e.message==='not_authenticated')return;
@@ -1014,21 +1027,81 @@ async function loadIntegrations(){
 
 const IC_SPARK='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.7L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.3z"/></svg>';
 const IC_PUSH='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><polyline points="7 8 12 3 17 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
-const IC_DOWN='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 const IC_PHONE='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
 const IC_CHAT='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
 
-async function genAiSummary(force){
-  if(!currentLeadId)return;
+/* ══════ SOBRE A EMPRESA (resumo por IA) ══════
+   Só a empresa que a pessoa acabou de pesquisar ganha resumo sozinha, e depois
+   de a ficha já estar na tela. Ficha antiga sem resumo espera o clique: abrir
+   uma lista inteira não pode gastar IA. O resumo guardado não gasta nada, mas
+   vem pela mesma rota porque é o servidor que o devolve limpo. */
+const _resumoBusy={};   // leadId → pedido em andamento
+const _resumoBtn=(txt,force)=>`<button type="button" class="btn-link" onclick="genAiSummary(${force?'true':'false'})">${txt}</button>`;
+const _resumoEspera=(txt)=>`<p class="ai-loading"><span class="spinner" aria-hidden="true"></span>${txt}</p>`;
+const RESUMO_DESLIGADO='<p class="ai-loading">O resumo por IA não está ligado neste servidor.</p>';
+
+function _resumoTexto(txt){
+  const refazer=_integr&&_integr.ai?`<div class="ai-foot"><span>Escrito por IA com os dados desta ficha.</span>${_resumoBtn('Gerar de novo',true)}</div>`:'';
+  return `<p class="ai-text">${esc(txt)}</p>${refazer}`;
+}
+
+/* Quem estava com o foco no botão que sumiu continua na área, e não no topo da página. */
+function _resumoPinta(leadId,html,ocupado){
   const box=document.getElementById('ai-box');
-  box.style.display='block';
-  box.innerHTML='<div class="ai-loading">Gerando resumo…</div>';
+  if(!box||currentLeadId!==leadId)return;
+  const foco=box.contains(document.activeElement);
+  box.setAttribute('aria-busy',ocupado?'true':'false');
+  box.innerHTML=html;
+  if(foco)box.focus();
+}
+
+function renderSobre(data,novo){
+  if(_resumoBusy[data.id])_resumoPinta(data.id,_resumoEspera('Escrevendo o resumo…'),true);
+  else if(data.ai_summary||(novo&&!(_integr&&_integr.ai===false)))genAiSummary(false);
+  else if(_integr&&_integr.ai===false)_resumoPinta(data.id,RESUMO_DESLIGADO);
+  else _resumoPinta(data.id,`<p class="ai-loading">Esta empresa ainda não tem resumo.</p>${_resumoBtn('Gerar resumo')}`);
+}
+
+async function genAiSummary(force){
+  const id=currentLeadId;
+  if(!id||_resumoBusy[id])return;
+  const anterior=(currentLeadData&&currentLeadData.ai_summary)||'';
+  _resumoBusy[id]=true;
+  _resumoPinta(id,_resumoEspera(anterior&&!force?'Carregando…':'Escrevendo o resumo…'),true);
+  let html;
   try{
-    const resp=await authFetch(`/api/leads/${currentLeadId}/ai-summary${force?'?force=true':''}`,{method:'POST'});
-    const json=await resp.json();
-    if(!resp.ok){box.innerHTML=`<div class="ai-loading">${esc(json.detail||'Não foi possível gerar o resumo. Tente de novo.')}</div>`;return;}
-    box.innerHTML=`<div class="ai-title">${IC_SPARK} Resumo <a href="#" onclick="genAiSummary(true);return false">Gerar de novo</a></div><div class="ai-text">${esc(json.summary).replace(/\n/g,'<br/>')}</div>`;
-  }catch(e){if(e.message!=='not_authenticated')box.innerHTML='<div class="ai-loading">Sem conexão. Tente de novo.</div>';}
+    const resp=await authFetch(`/api/leads/${id}/ai-summary${force?'?force=true':''}`,{method:'POST'});
+    const json=await _jsonOrNull(resp);
+    if(resp.ok&&json&&json.summary){
+      if(currentLeadData&&currentLeadData.id===id)currentLeadData.ai_summary=json.summary;
+      html=_resumoTexto(json.summary);
+    }else if(resp.status===503)html=RESUMO_DESLIGADO;
+    else if(resp.status===422)html=`<p class="ai-loading">${esc(_detailMsg(json,'Faltam dados para resumir esta empresa.'))}</p>`;
+    else html=`<p class="ai-loading ai-err">Não foi possível gerar o resumo.</p>${_resumoBtn('Tentar de novo',force)}`;
+  }catch(e){
+    if(e.message==='not_authenticated'){html='';return;}
+    html=`<p class="ai-loading ai-err">Sem conexão.</p>${_resumoBtn('Tentar de novo',force)}`;
+  }finally{
+    delete _resumoBusy[id];
+    // Refazer que falhou não apaga o resumo que já estava bom.
+    _resumoPinta(id,(force&&anterior&&!html.includes('ai-text')?`<p class="ai-text">${esc(anterior)}</p>`:'')+html);
+  }
+}
+
+/* Quadros de outros arquivos: um que falhe não leva a ficha junto. */
+function _encaixe(id,nome,opts){
+  const el=document.getElementById(id);
+  if(!el||typeof window[nome]!=='function')return;
+  try{window[nome](el,opts);}catch(e){console.error(nome,e);el.innerHTML='';}
+}
+
+/* Abre a Planilha em "todas as empresas", já na linha desta: por padrão ela
+   abre no último arquivo importado, onde a empresa pesquisada não está. */
+function verNaPlanilha(){
+  const d=currentLeadData||{};
+  if(typeof _sh!=='undefined')
+    Object.assign(_sh,{batch:{id:'all'},loaded:false,page:1,only:null,sort:null,q:d.domain||d.company_name||''});
+  nav('sheet');
 }
 
 async function pushToCrm(){
@@ -1134,14 +1207,15 @@ function blockNoteHtml(data){
   const motivo=data&&data.site_block_reason;
   if(!motivo)return'';
   const txt=BLOCK_LABELS[motivo]||'o site bloqueou a coleta automática';
-  const site=data.website||('https://'+(data.domain||''));
+  const site=_linkedinHref(data.website||data.domain);
   return `<div class="block-note">
     <span aria-hidden="true">⚠</span>
     <span><b>Dados incompletos:</b> ${esc(txt)}. Campo vazio aqui não quer dizer que a informação não existe. <a href="${esc(site)}" target="_blank" rel="noopener">Abrir o site</a></span>
   </div>`;
 }
 
-function renderResult(data){
+/* `novo`: a empresa acabou de ser pesquisada nesta tela. */
+function renderResult(data,novo){
   currentLeadId=data.id;
   currentLeadData=data;
   setTimeout(loadTimeline,300);
@@ -1171,24 +1245,18 @@ function renderResult(data){
   const cell=(lbl,val,opts={})=>{const d=opts.delay||0;if(!val)return `<div class="data-cell" style="animation-delay:${d}ms"><span class="data-lbl">${opts.ic||''}${lbl}</span><span class="data-val muted">—</span></div>`;if(opts.isLink)return `<div class="data-cell" style="animation-delay:${d}ms"><span class="data-lbl">${opts.ic||''}${lbl}</span><a class="data-val link" href="${val}" target="_blank" rel="noopener">${esc(opts.disp||val)}</a></div>`;return `<div class="data-cell" style="animation-delay:${d}ms"><span class="data-lbl">${opts.ic||''}${lbl}</span><span class="data-val">${esc(val)}</span></div>`;};
   const ws=data.website?data.website.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,''):'';
   const li=data.linkedin_url?data.linkedin_url.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,''):'';
-  const _mxCell=primaryMx(data);
   let d=0;
   const stage=data.stage||'novo';
   const cards=[
     // Estágio primeiro, como no detalhe do CRM de referência; muda pelo Pipeline.
     `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl">${IC.stage}Estágio</span><span class="data-val"><span class="stage-chip" data-stage="${esc(stage)}">${esc(STAGE_LABELS[stage]||stage)}</span></span></div>`,
-    cell('Site',ws,{ic:IC.globe,isLink:true,disp:ws,delay:d+=50}),
-    `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl">${IC.li}LinkedIn</span>${data.linkedin_url?`<a class="data-val link" href="${data.linkedin_url}" target="_blank" rel="noopener">${esc(li)}</a>${cb(data.linkedin_confidence)}`:`<a class="data-val link" href="https://www.google.com/search?q=${encodeURIComponent('site:linkedin.com/company "'+(data.company_name||data.domain||'')+'"')}" target="_blank" rel="noopener">Procurar no Google →</a>`}</div>`,
-    // A ficha mostra o servidor MX como ele é publicado no DNS. O nome
-    // comercial do provedor e o resto da infraestrutura ficam no relatório
-    // completo, logo abaixo.
-    `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl" title="Registro MX publicado no DNS do domínio">${IC.mail}Servidor de e-mail</span>${_mxCell?`<span class="data-val mono">${esc(_mxCell.host)}</span>${_mxCell.count>1?`<span class="data-sub">+${_mxCell.count-1} de reserva</span>`:''}`:'<span class="data-val muted">—</span>'}</div>`,
+    cell('Site',esc(_linkedinHref(data.website)),{ic:IC.globe,isLink:true,disp:ws,delay:d+=50}),
+    `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl">${IC.li}LinkedIn</span>${data.linkedin_url?`<a class="data-val link" href="${esc(_linkedinHref(data.linkedin_url))}" target="_blank" rel="noopener">${esc(li)}</a>${cb(data.linkedin_confidence)}`:`<a class="data-val link" href="https://www.google.com/search?q=${encodeURIComponent('site:linkedin.com/company "'+(data.company_name||data.domain||'')+'"')}" target="_blank" rel="noopener">Procurar no Google →</a>`}</div>`,
     cell('Funcionários',emp,{ic:IC.users,delay:d+=50}),
     cell('Localização',data.location,{ic:IC.pin,delay:d+=50}),
     cell('Setor',data.sector,{ic:IC.tag,delay:d+=50}),
   ];
   cards.push(phoneCellHtml(d+=50));
-  if(data.hosting_provider)cards.push(cell('Hosting',data.hosting_provider,{ic:IC.globe,delay:d+=50}));
   const dns=renderInfra(data);
   root.innerHTML=`<div class="result-card">
     <div class="result-hdr">
@@ -1199,6 +1267,12 @@ function renderResult(data){
       <div class="result-hdr-right"><span id="result-tier-badge"></span><span class="status-pill ${sc}">${sl}</span></div>
       <div class="result-tier-reason" id="result-tier-reason" style="display:none"></div>
     </div>
+    <div class="crm-slot" id="crm-slot"></div>
+    <div id="quem-decide"></div>
+    <section class="about" aria-labelledby="about-title">
+      <h4 id="about-title">${IC_SPARK} Sobre a empresa</h4>
+      <div class="about-body" id="ai-box" tabindex="-1" aria-live="polite"></div>
+    </section>
     <div class="lead-actions" id="lead-actions"></div>
     <section class="np-section" id="np-section" aria-label="Próximo passo">
       <div class="np-empty">Carregando…</div>
@@ -1206,6 +1280,7 @@ function renderResult(data){
     <div class="sec-head"><span class="sec-num">1</span><h4>Empresa</h4></div>
     ${blockNoteHtml(data)}
     <div class="result-grid">${cards.join('')}</div>
+    <div class="cnpj-slot" id="cnpj-slot"></div>
     ${dns}
     <div class="dec-section mc-section">
       <div class="mc-head">
@@ -1246,7 +1321,6 @@ function renderResult(data){
     </div>
     </details>
     <div id="call-feedback" class="call-feedback call-feedback-out"></div>
-    <div class="ai-box" id="ai-box" style="display:none"></div>
     <button type="button" class="btn-outline deal-from-lead" data-deal-lead="${esc(data.company_name||data.domain||'')}" onclick="dealFromLead()">Criar negócio</button>
     <section class="note-box" aria-label="Notas">
       <div class="note-head"><h4>Notas</h4><button type="button" class="note-add" id="note-add" onclick="addLeadNote()">+ Adicionar nota</button></div>
@@ -1257,15 +1331,20 @@ function renderResult(data){
   </div>`;
   renderLeadActions(data);
   // Tier e próximo passo: a primeira coisa que o vendedor precisa entender.
-  _mcEdit=null;_cad=null;
+  _mcEdit=null;_cad=null;_mc=[];
   renderTierHeader(data);
+  renderSobre(data,novo);
+  // Ficha aberta por link chega antes da situação da IA e do CRM.
+  if(!_integr)loadIntegrations().finally(()=>{
+    if(currentLeadId!==data.id)return;
+    renderLeadActions(currentLeadData);
+    if(!_resumoBusy[data.id]&&!novo)renderSobre(currentLeadData);
+  });
+  _encaixe('crm-slot','crmMatchCard',{leadId:data.id});
+  _encaixe('quem-decide','quemDecide',{leadId:data.id});
+  _encaixe('cnpj-slot','cnpjCard',{leadId:data.id,cnpj:data.cnpj||null,companyName:data.company_name||''});
   loadCadencia();
   loadManualContacts();
-  if(data.ai_summary){
-    const box=document.getElementById('ai-box');
-    box.style.display='block';
-    box.innerHTML=`<div class="ai-title">${IC_SPARK} Resumo <a href="#" onclick="genAiSummary(true);return false">Gerar de novo</a></div><div class="ai-text">${esc(data.ai_summary).replace(/\n/g,'<br/>')}</div>`;
-  }
   // Os contatos chegam sozinhos (loadPopularContacts): nao ha mais campo de
   // cargo na ficha, entao nao ha listener de teclado para prender aqui.
   const wrap=root.closest('.results-wrap');
@@ -1556,6 +1635,8 @@ async function chatEnviar(){
    já estão paradas. */
 
 let _conversas=[];          // último carregamento da lista
+let _conversasCarga=0;      // resposta atrasada da lista é descartada
+let _cvBuscaTimer=null;
 let _conversaAberta=null;   // id da conversa no painel da direita (ou TESTE_ID)
 let _conversasTimer=null;   // polling enquanto a tela está aberta
 let _waStatus=null;         // o que está configurado no servidor
@@ -1573,21 +1654,25 @@ let _simOcupado=false;   // um turno por vez: dois em paralelo bagunçam o hist�
 async function loadConversas(){
   const root=document.getElementById('conversas-body');
   if(!root)return;
-  if(!_conversas.length)root.innerHTML='<div class="muted-box">Carregando conversas…</div>';
+  if(!document.getElementById('cv-wrap'))root.innerHTML='<div class="muted-box">Carregando conversas…</div>';
+  const carga=++_conversasCarga;
+  const consulta=typeof conversationTeamQuery==='function'?conversationTeamQuery(_cvBusca):'';
   try{
     const [st,lista,met,simSt,simSess]=await Promise.all([
       authFetch('/api/wa/status').then(r=>r.ok?r.json():null),
-      authFetch('/api/wa/conversations').then(r=>r.ok?r.json():[]),
+      authFetch('/api/wa/conversations'+consulta).then(r=>{if(!r.ok)throw new Error('lista');return r.json();}),
       authFetch('/api/wa/metrics').then(r=>r.ok?r.json():null),
       authFetch('/api/wa/sandbox/status').then(r=>r.ok?r.json():null).catch(()=>null),
       authFetch('/api/wa/sandbox').then(r=>r.ok?r.json():null).catch(()=>null),
     ]);
+    if(carga!==_conversasCarga)return;   // resposta velha
     _waStatus=st;_conversas=lista||[];_waMetrics=met;
     _simStatus=simSt;_simSessao=simSess||_simSessao||{empresa:'',mensagens:[],turnos:[]};
     renderConversas();
     atualizarBadgeConversas(st);
   }catch(_){
-    root.innerHTML='<div class="muted-box">Não foi possível carregar as conversas.</div>';
+    if(!document.getElementById('cv-wrap'))
+      root.innerHTML='<div class="muted-box">Não foi possível carregar as conversas.</div>';
   }
   // Recarrega sozinho enquanto a tela está aberta: mensagem que chega enquanto
   // o usuário olha a tela precisa aparecer sem ele ter que atualizar a página.
@@ -1658,6 +1743,7 @@ function renderConversas(){
                  autocomplete="off" aria-label="Buscar conversa" value="${esc(_cvBusca)}"
                  oninput="filtrarConversas(this.value)" />
         </div>
+        <div class="ct-filtros" id="ct-filtros"></div>
         <div class="cv-filters" id="cv-filters">${filtrosConversas()}</div>
       </div>
       <div class="cv-list-teste" id="cv-teste-slot">${cardConversaTeste()}</div>
@@ -1665,13 +1751,13 @@ function renderConversas(){
     </aside>
     <section class="cv-panel" id="cv-panel">${painelVazio()}</section>
   </div>`;
+  if(typeof conversationTeamFilters==='function')conversationTeamFilters(document.getElementById('ct-filtros'));
   if(_conversaAberta)abrirConversa(_conversaAberta,true);
 }
 
 /* ══════ LISTA: busca e filtros ══════
-   Filtrar no navegador e não no servidor é deliberado: a lista já vem inteira
-   (teto de 200) e um ida-e-volta por tecla digitada deixaria a busca lenta
-   justamente na conversa que a pessoa está tentando achar. */
+   A busca e os filtros da equipe vão ao servidor (conversation-team.js); os
+   botões abaixo só recortam o que ele devolveu. */
 let _cvBusca='';
 let _cvFiltro='todas';
 
@@ -1704,24 +1790,20 @@ function filtrosConversas(){
 
 function conversasVisiveis(){
   const f=(_CV_FILTROS.find(x=>x.id===_cvFiltro)||_CV_FILTROS[0]).teste;
-  const q=_cvBusca.trim().toLowerCase();
-  return _conversas.filter(c=>{
-    if(!f(c))return false;
-    if(!q)return true;
-    return [c.company_name,c.contato,c.phone_e164,c.last_message_body]
-      .some(v=>(v||'').toLowerCase().includes(q));
-  });
+  return _conversas.filter(f);
 }
 
 function listaConversas(){
   const visiveis=conversasVisiveis();
+  const filtrado=_cvBusca||_cvFiltro!=='todas'
+    ||(typeof conversationTeamHasFilter==='function'&&conversationTeamHasFilter());
   if(!visiveis.length){
-    if(!_conversas.length&&_cvFiltro==='todas'&&!_cvBusca){
+    if(!_conversas.length&&!filtrado){
       return `<div class="cv-nada">Nenhuma conversa ainda.<br/>
         Na ficha de um lead, clique em <strong>Chamar no WhatsApp</strong>.
         Para testar sem gastar, use a conversa de teste acima.</div>`;
     }
-    return `<div class="cv-nada">${_cvBusca||_cvFiltro!=='todas'
+    return `<div class="cv-nada">${filtrado
       ? 'Nenhuma conversa com esse filtro.'
       : 'Nenhuma conversa ainda.'}</div>`;
   }
@@ -1737,7 +1819,11 @@ function _redesenharLista(){
   if(testeSlot)testeSlot.innerHTML=cardConversaTeste();
 }
 
-function filtrarConversas(valor){_cvBusca=valor||'';_redesenharLista();}
+function filtrarConversas(valor){
+  _cvBusca=valor||'';
+  clearTimeout(_cvBuscaTimer);
+  _cvBuscaTimer=setTimeout(loadConversas,300);
+}
 function filtroConversas(id){_cvFiltro=id;_redesenharLista();}
 
 /* ══════ AVATAR ══════
@@ -1821,6 +1907,7 @@ function cardConversa(c){
     <span class="cv-card-mid">
       <span class="cv-card-nome">${esc(nome)}</span>
       <span class="cv-card-previa">${tique}${previa}</span>
+      ${typeof conversationTeamMarks==='function'?conversationTeamMarks(c):''}
     </span>
     <span class="cv-card-end">
       <span class="cv-card-hora">${esc(quando)}</span>
@@ -1884,8 +1971,10 @@ async function abrirConversa(id,silencioso){
   if(!silencioso)painel.innerHTML='<div class="muted-box">Abrindo conversa…</div>';
   try{
     const resp=await authFetch(`/api/wa/conversations/${id}`);
+    if(_conversaAberta!==id)return;
     if(!resp.ok){painel.innerHTML='<div class="muted-box">Conversa não encontrada.</div>';return;}
-    renderPainelConversa(await resp.json());
+    const det=await resp.json();
+    if(_conversaAberta===id)renderPainelConversa(det);
   }catch(_){painel.innerHTML='<div class="muted-box">Sem conexão. Tente de novo.</div>';}
 }
 
@@ -1925,7 +2014,7 @@ function bolhasDeMensagens(mensagens,opts){
   let dia='',autorAnterior='';
   return mensagens.map(m=>{
     const lado=m.direction==='in'?'in':'out';
-    const autor=m.direction==='in'?(opts.quemEscreve||'Lead'):(opts.teste?'IA':(m.sent_by==='ai'?'IA':'Você'));
+    const autor=m.direction==='in'?(opts.quemEscreve||'Lead'):(opts.teste?'IA':(m.sent_by==='ai'?'IA':(opts.quemResponde||'Você')));
     const quando=opts.teste?new Date((m.created_at||0)*1000):new Date(m.created_at);
     const diaMsg=isNaN(quando)?'':quando.toDateString();
     let sep='';
@@ -1978,7 +2067,9 @@ function renderPainelConversa(det){
   // O painel é remontado a cada recarga do polling. Sem guardar isto, a
   // resposta pela metade some do campo enquanto a pessoa escreve, e a rolagem
   // volta ao fim no meio da leitura do histórico.
-  const rascunho=document.getElementById('cv-texto')?.value||'';
+  const anterior=document.getElementById('cv-texto');
+  // O texto pela metade só volta para a mesma conversa.
+  const rascunho=anterior&&anterior.dataset.id===String(det.teste?TESTE_ID:det.card.id)?anterior.value:'';
   const colado=estaNoFim('cv-msgs');
   const emojisAbertos=!!document.getElementById('cv-emojis')?.classList.contains('aberta');
   const buscandoVinculo=document.activeElement?.id==='cv-vinculo-q';
@@ -1994,14 +2085,14 @@ function renderPainelConversa(det){
 
   // A janela de 24h é regra da Meta: fora dela, o campo de resposta aparece
   // desabilitado explicando o porquê — em vez de sumir ou dar erro no envio.
-  const podeResponder=c.janela_aberta&&(_waStatus||{}).configurado;
+  const podeResponder=c.janela_aberta&&det.numero_conectado;
   const caixa=podeResponder
     ? `<div class="cv-emojis" id="cv-emojis">${paletaEmoji('cv-texto')}</div>
        <div class="cv-reply">
          <button type="button" class="cv-icon-btn" id="cv-emoji-btn"
                  onclick="alternarEmojis('cv-emojis','cv-emoji-btn')"
                  title="Inserir um emoji no texto" aria-label="Emoji">☺</button>
-         <textarea id="cv-texto" class="cv-textarea" rows="1"
+         <textarea id="cv-texto" class="cv-textarea" rows="1" data-id="${c.id}"
                    placeholder="Escreva sua resposta…" aria-label="Sua resposta"
                    oninput="autoCrescer(this)"
                    onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();enviarResposta(${c.id})}"></textarea>
@@ -2010,12 +2101,19 @@ function renderPainelConversa(det){
            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>
          </button>
        </div>
-       <div class="cv-reply-sub" id="cv-msg">Ao responder, você assume a conversa e a IA para.</div>`
+       ${typeof conversationTeamTemplateButton==='function'?conversationTeamTemplateButton():''}
+       <div class="cv-reply-sub" id="cv-msg">${c.do_meu_numero
+         ?'Ao responder, você assume a conversa e a IA para.'
+         :'A mensagem sai pelo número do dono da conversa.'}</div>`
     : `<div class="cv-reply off">
          ${c.janela_aberta
-           ? 'Nenhum WhatsApp conectado nesta conta.'
+           ? (c.do_meu_numero?'Nenhum WhatsApp conectado nesta conta.':'O WhatsApp do dono desta conversa não está conectado.')
            : 'Passaram 24 h sem resposta do lead. Só um novo convite (pago) reabre a conversa.'}
        </div>`;
+
+  // O bloco da equipe sobrevive ao redesenho: nota pela metade e campo em uso ficam.
+  const equipe=painel.querySelector(`#cv-equipe[data-id="${c.id}"]`);
+  const foco=painel.contains(document.activeElement)?document.activeElement:null;
 
   painel.innerHTML=`
     <div class="cv-panel-chat">
@@ -2035,10 +2133,13 @@ function renderPainelConversa(det){
       <div class="cv-msgs" id="cv-msgs">${bolhasDeMensagens(mensagens,{
         // Sem lead, "Lead" seria rotular de prospect um fornecedor ou cliente.
         quemEscreve:c.lead_id==null?(c.contato||'Contato'):'Lead',
-        vazio:c.lead_id==null?'Nenhuma mensagem ainda.':'Convite enviado. Aguardando o lead responder.'})}${digitandoHtml(c,mensagens[mensagens.length-1])}</div>
+        vazio:c.lead_id==null?'Nenhuma mensagem ainda.':'Convite enviado. Aguardando o lead responder.',
+        quemResponde:c.responsavel?'Equipe':''})}${digitandoHtml(c,mensagens[mensagens.length-1])}</div>
       ${caixa}
     </div>
-    <aside class="cv-panel-aside cv-ficha">${fichaHtml(c,det)}</aside>`;
+    <aside class="cv-panel-aside cv-ficha"><div id="cv-equipe" data-id="${c.id}"></div>${fichaHtml(c,det)}</aside>`;
+  if(equipe)document.getElementById('cv-equipe').replaceWith(equipe);
+  if(typeof conversationTeamPanel==='function')conversationTeamPanel(document.getElementById('cv-equipe'));
 
   document.querySelectorAll('.cv-card').forEach(el=>el.classList.remove('aberta'));
   const card=document.querySelector(`.cv-card[onclick="abrirConversa(${c.id})"]`);
@@ -2052,6 +2153,10 @@ function renderPainelConversa(det){
     document.getElementById('cv-emoji-btn')?.classList.add('on');
   }
   if(colado)irParaOFim('cv-msgs');
+  if(foco){
+    if(foco.isConnected)foco.focus({preventScroll:true});
+    else if(foco.id==='cv-texto')campo?.focus({preventScroll:true});
+  }
   if(buscandoVinculo){
     const q=document.getElementById('cv-vinculo-q');
     if(q){q.focus();q.setSelectionRange(q.value.length,q.value.length);}
@@ -2064,10 +2169,10 @@ function renderPainelConversa(det){
 function fichaHtml(c,det){
   const tel=(c.phone_e164||'').replace(/\D/g,'');
   return `<div class="cv-ficha-acoes">
-      ${tel?`<a class="cv-btn" href="https://wa.me/${tel}" target="_blank" rel="noopener">Abrir WhatsApp</a>`:''}
+      ${tel&&c.do_meu_numero?`<a class="cv-btn" href="https://wa.me/${tel}" target="_blank" rel="noopener">Abrir WhatsApp</a>`:''}
       <button type="button" class="cv-btn" onclick="copiarTelefone(this,'${esc(c.phone_e164||'')}')">Copiar número</button>
     </div>
-    ${c.lead_id==null?vinculoHtml(c):''}
+    ${c.lead_id==null&&c.do_meu_numero?vinculoHtml(c):''}
     ${funilHtml(c.stage)}
     ${janelaHtml(c)}
     ${fichaCamposHtml(det.ficha)}
@@ -2217,6 +2322,12 @@ function _horaCurta(iso){
    emergência que só aparece em certos estados não serve para nada. */
 function botoesConversa(c){
   const b=(acao,rotulo,titulo,cls)=>`<button type="button" class="cv-btn ${cls||''}" onclick="acaoConversa(${c.id},'${acao}')" title="${titulo}">${rotulo}</button>`;
+  if(!c.do_meu_numero){
+    // Quem recebeu a conversa não liga a IA nem encerra.
+    if(c.lead_id==null||c.ai_status==='STOPPED')return '';
+    return b('assumir','Assumir','A IA para e você responde','destaque')
+      +(c.ai_status==='AI_ACTIVE'?b('pausar','Pausar IA','Ninguém responde até você retomar'):'');
+  }
   if(c.lead_id==null){
     // Sem lead não há automação: nem "assumir" (já é sua) nem "devolver para
     // a IA" (o portão recusaria). Vincular a um lead fica na coluna da ficha.
@@ -2602,15 +2713,18 @@ function renderLeadActions(data){
   const integ=_integr||{};
   alvo.innerHTML=[
     '<span class="la-lbl">Ações</span>',
-    integ.ai
-      ? `<button class="la-btn" onclick="genAiSummary()" title="Resumo da empresa e ganchos de abordagem">${IC_SPARK} Resumo com IA</button>`
-      : `<span class="la-btn off" title="IA não configurada neste servidor">${IC_SPARK} Resumo com IA</span>`,
     integ.crm_webhook
-      ? `<button class="la-btn accent" onclick="pushToCrm()" title="Envia para o CRM conectado em Configurações">${IC_PUSH} Enviar ao CRM</button>`
-      : `<span class="la-btn off" onclick="nav('settings')" title="Conecte seu CRM em Configurações" style="cursor:pointer">${IC_PUSH} Conectar CRM</span>`,
-    botaoWhatsappHtml(data),
-    `<button class="la-btn" onclick="openExportModal()" title="Baixar seus leads em Excel ou CSV">${IC_DOWN} Exportar</button>`,
+      ? `<button type="button" class="la-btn accent" onclick="pushToCrm()" title="Envia para o CRM conectado em Configurações">${IC_PUSH} Enviar ao CRM</button>`
+      : `<button type="button" class="la-btn off la-ir" onclick="nav('settings')" title="Conecte seu CRM em Configurações">${IC_PUSH} Conectar CRM</button>`,
+    // Exportar é de muitas empresas de uma vez, e isso se faz na Planilha.
+    data&&data.id?`<span class="la-nota">Esta empresa já está na sua Planilha. <button type="button" class="btn-link" onclick="verNaPlanilha()">Ver na Planilha</button></span>`:'',
   ].filter(Boolean).join('');
+}
+
+/* O convite mora no cartão de cada decisor. Com um formulário de contato
+   aberto a lista não é redesenhada, para não apagar o que está sendo digitado. */
+function _redesenharConvites(){
+  if(_mcEdit===null&&_mc.length)renderManualContacts();
 }
 
 /* A janela de horário como o servidor a descreveu, ou `null` quando a resposta
@@ -2630,7 +2744,9 @@ function janelaWa(){
       _waJanelaCarregando=true;
       loadWaStatus().finally(()=>{
         _waJanelaCarregando=false;
-        if(currentLeadData)renderLeadActions(currentLeadData);
+        // Resposta igual à vencida (servidor fora do ar): redesenhar só
+        // dispararia outra consulta, sem fim.
+        if(((_waStatus&&_waStatus.janela)||{}).muda_em!==j.muda_em)_redesenharConvites();
       });
     }
     return null;
@@ -2638,22 +2754,20 @@ function janelaWa(){
   return j;
 }
 
-/* O botão do primeiro contato, nos seus quatro estados possíveis. Fora do
-   horário ele aparece apagado dizendo quando volta, em vez de aceitar o clique,
-   pedir confirmação de um envio cobrado e só então recusar. */
-function botaoWhatsappHtml(data){
-  if(!(_waStatus&&_waStatus.configurado))
-    return `<span class="la-btn off" title="Conecte o WhatsApp em Configurações">${IC_CHAT} WhatsApp desligado</span>`;
-  if(!data.phone)
-    return `<span class="la-btn off" title="Informe o telefone na ficha">${IC_CHAT} WhatsApp · sem telefone</span>`;
+/* O convite pago, no cartão de um decisor com número. Sem WhatsApp Business
+   conectado ele não aparece: o link comum do WhatsApp, ao lado, continua. Fora
+   do horário ele aparece apagado dizendo quando volta, em vez de aceitar o
+   clique, pedir confirmação de um envio cobrado e só então recusar. */
+function botaoWhatsappHtml(contato){
+  if(!_podeWhatsapp(contato)||!(_waStatus&&_waStatus.configurado))return '';
 
   const j=janelaWa();
   if(j&&!j.pode_enviar){
     const rotulo=j.indeterminado
-      ? 'WhatsApp · horário indefinido'
-      : (j.volta_em?`WhatsApp · fora do horário · volta ${j.volta_em}`
-                   :'WhatsApp · fora do horário');
-    return `<span class="la-btn off" title="${esc(j.explicacao)}">${IC_CHAT} ${esc(rotulo)}</span>`;
+      ? 'Convite · horário indefinido'
+      : (j.volta_em?`Convite · fora do horário · volta ${j.volta_em}`
+                   :'Convite · fora do horário');
+    return `<span class="mc-act off" title="${esc(j.explicacao)}">${IC_CHAT} ${esc(rotulo)}</span>`;
   }
 
   // Dentro da faixa de envio, mas fora do comercial: o convite sai igual; o que
@@ -2661,30 +2775,25 @@ function botaoWhatsappHtml(data){
   const ressalva=j&&j.fora_do_horario
     ? ' Fora do horário comercial, a resposta automática é curta.'
     : '';
-  return `<button class="la-btn" onclick="iniciarWhatsapp()" title="Envia o convite para ${esc(data.phone)}. A Meta cobra esta mensagem.${esc(ressalva)}">${IC_CHAT} Chamar no WhatsApp</button>`;
+  return `<button type="button" class="mc-act" onclick="iniciarWhatsapp(${Number(contato.id)})" title="Envia o convite para ${esc(contato.phone)}. A Meta cobra esta mensagem.${esc(ressalva)}">${IC_CHAT} Enviar convite</button>`;
 }
 
-async function iniciarWhatsapp(){
-  if(!currentLeadId||!currentLeadData)return;
-  const d=currentLeadData;
-  const numero=d.phone;
-  if(!numero){
-    alert('Informe o telefone na ficha primeiro.');
-    return;
-  }
-  const alerta=d.phone_is_mobile===false
-    ? '\n\nEste número é de central, não de celular.'
-    : '';
-  if(!confirm(`Enviar convite de WhatsApp para ${numero}?${alerta}\n\nA Meta cobra esta mensagem.`))return;
+async function iniciarWhatsapp(contatoId){
+  const c=_mc.find(x=>x.id===contatoId);
+  if(!currentLeadId||!_podeWhatsapp(c))return;
+  if(!confirm(`Enviar convite de WhatsApp para ${c.name||'este contato'}, ${c.phone}?\n\nA Meta cobra esta mensagem.`))return;
   try{
-    const resp=await authFetch('/api/wa/start',{method:'POST',body:JSON.stringify({lead_id:currentLeadId})});
+    // O número vai junto: sem ele, um decisor que perdeu o telefone noutra aba
+    // faria o servidor cair no telefone geral da empresa.
+    const resp=await authFetch('/api/wa/start',{method:'POST',
+      body:JSON.stringify({lead_id:currentLeadId,decision_maker_id:c.id,phone:c.phone})});
     const json=await resp.json();
     if(!resp.ok){
       alert(json.detail||'Não foi possível iniciar a conversa.');
       // O portão é quem manda: se ele recusou, o que a tela sabia sobre a
       // janela está velho. Recarrega para o botão passar a mostrar o motivo em
       // vez de continuar convidando para o mesmo clique.
-      if(resp.status===409)loadWaStatus().finally(()=>{if(currentLeadData)renderLeadActions(currentLeadData);});
+      if(resp.status===409)loadWaStatus().finally(_redesenharConvites);
       return;
     }
     nav('conversas');
@@ -2699,15 +2808,18 @@ async function iniciarWhatsapp(){
 function phoneCellHtml(delay){
   const d=currentLeadData||{};
   const editar=`<button type="button" class="cell-edit" onclick="editPhone()" title="Corrigir o telefone">${d.phone?'Editar':'Informar'}</button>`;
-  const topo=`<span class="data-lbl">${IC_PHONE}Telefone</span>`;
+  const topo=`<span class="data-lbl">${IC_PHONE}Telefone da empresa</span>`;
   if(!d.phone){
     return `<div class="data-cell" id="phone-cell" style="animation-delay:${delay}ms">${topo}
       <span class="data-val muted">—</span>
       <span class="data-sub">Não encontrado. ${editar}</span></div>`;
   }
-  const sub=d.phone_is_mobile===false
+  // O banco não guarda de onde o número veio. Só dá para afirmar o que
+  // acabou de ser digitado aqui.
+  const tipo=d.phone_is_mobile===false
     ? 'Central da empresa.'
-    : (d.phone_is_mobile===true ? 'Celular.' : '');
+    : (d.phone_is_mobile===true ? 'Celular.' : 'Telefone geral.');
+  const sub=`${tipo} Origem: ${d._foneDigitado?'informado por você':'site da empresa ou cadastro'}.`;
   return `<div class="data-cell" id="phone-cell" style="animation-delay:${delay}ms">${topo}
     <span class="data-val">${esc(d.phone)}</span>
     <span class="data-sub">${sub} ${editar}</span></div>`;
@@ -2722,7 +2834,7 @@ function editPhone(){
   const cell=document.getElementById('phone-cell');
   if(!cell)return;
   const atual=(currentLeadData&&currentLeadData.phone)||'';
-  cell.innerHTML=`<span class="data-lbl">${IC_PHONE}Telefone</span>
+  cell.innerHTML=`<span class="data-lbl">${IC_PHONE}Telefone da empresa</span>
     <div class="cell-edit-row">
       <input id="phone-input" class="cell-inp" value="${esc(atual)}" placeholder="(11) 98888-7777" aria-label="Telefone da empresa"/>
       <button type="button" class="cell-save" onclick="savePhone()">Salvar</button>
@@ -2746,8 +2858,9 @@ async function savePhone(){
     const resp=await authFetch(`/api/leads/${currentLeadId}`,{method:'PATCH',body:JSON.stringify({phone:inp.value})});
     const json=await resp.json();
     if(!resp.ok){msg.className='data-sub sub-err';msg.textContent=json.detail||'Não foi possível salvar.';return;}
-    currentLeadData=json;
+    currentLeadData={...json,_foneDigitado:true};
     renderPhoneCell();
+    if(_mcEdit===null)loadManualContacts();   // o número novo pode ser igual ao de um decisor
   }catch(e){msg.className='data-sub sub-err';msg.textContent='Sem conexão. Não foi salvo.';}
 }
 
@@ -2905,7 +3018,8 @@ function _prospCusto(canReveal){
 
 function _prospCard(p){
   const init=((p.name||'?').trim()[0]||'?').toUpperCase();
-  const li=p.linkedin_url?`<a class="pr-li" href="${esc(p.linkedin_url)}" target="_blank" rel="noopener" title="Abrir LinkedIn">in</a>`:'';
+  const perfil=_linkedinHref(p.linkedin_url);
+  const li=perfil?`<a class="pr-li" href="${esc(perfil)}" target="_blank" rel="noopener" title="Abrir LinkedIn">in</a>`:'';
   const cargo=p.title_found||p.title_searched||'';
   const email=(p.probable_emails||[])[0];
   const endereco=typeof email==='string'?email:(email&&email.email);
@@ -2916,9 +3030,9 @@ function _prospCard(p){
     // Revelado: dado à vista e ações. Nenhuma delas chama a Lusha de novo.
     const linhas=[];
     if(p.phone)linhas.push(`<div class="pr-row"><span class="pr-row-ic">📱</span><span class="pr-val">${esc(p.phone)}</span>
-      <button class="pr-copy" onclick="prospCopiar('${esc(p.phone)}')" title="Copiar telefone">copiar</button></div>`);
+      <button class="pr-copy" onclick="prospCopiar(this.previousElementSibling.textContent)" title="Copiar telefone">copiar</button></div>`);
     if(endereco)linhas.push(`<div class="pr-row"><span class="pr-row-ic">✉</span><span class="pr-val">${esc(endereco)}</span>
-      <button class="pr-copy" onclick="prospCopiar('${esc(endereco)}')" title="Copiar e-mail">copiar</button></div>`);
+      <button class="pr-copy" onclick="prospCopiar(this.previousElementSibling.textContent)" title="Copiar e-mail">copiar</button></div>`);
     if(!linhas.length)linhas.push('<div class="pr-row pr-vazio">Sem e-mail nem telefone.</div>');
     acao=`<div class="pr-dados">${linhas.join('')}</div>`;
   }else if(p.source==='lusha'&&p.can_reveal&&p.can_reveal.length){
@@ -3015,6 +3129,8 @@ async function prospRevelar(id,btn){
       const card=document.getElementById('pr-'+id);
       if(card)card.outerHTML=_prospCard(json.contato);
     }
+    // Revelar é escolher: a pessoa passa para "Contatos do decisor", onde fica o WhatsApp.
+    if(_mcEdit===null)loadManualContacts();
   }catch(e){
     btn.disabled=false;btn.textContent=rotulo;
   }
@@ -3034,7 +3150,8 @@ function renderDecisores(list){
   root.innerHTML=list.map((p,i)=>{
     const init=(p.name||'?').trim()[0].toUpperCase();
     const emails=(p.probable_emails||[]).slice(0,4).map(eC).join('');
-    const li=p.linkedin_url?`<a class="meta-chip linkedin" href="${p.linkedin_url}" target="_blank" rel="noopener">LinkedIn</a>`:'';
+    const perfil=_linkedinHref(p.linkedin_url);
+    const li=perfil?`<a class="meta-chip linkedin" href="${esc(perfil)}" target="_blank" rel="noopener">LinkedIn</a>`:'';
     return `<div class="dec-card" style="animation-delay:${i*60}ms"><div class="dec-ava">${init}</div><div class="dec-info"><div class="dec-name">${esc(p.name||'—')} ${mB(p.match_confidence)}</div><div class="dec-role-txt">${esc(p.title_searched||'')}</div>${p.snippet?`<div class="dec-snippet">${esc(p.snippet.slice(0,200))}</div>`:''}<div class="dec-meta" id="dec-meta-${p.id}">${li}${emails}${decPhoneHtml(p)}</div></div></div>`;
   }).join('');
 }
@@ -3066,7 +3183,8 @@ function renderDecisoresV2(list){
   _decisores=list;
   root.innerHTML=list.map((p,i)=>{
     const init=(p.name||'?').trim()[0].toUpperCase();
-    const li=p.linkedin_url?`<a class="dec2-li" href="${esc(p.linkedin_url)}" target="_blank" rel="noopener" title="Abrir LinkedIn">in</a>`:'';
+    const perfil=_linkedinHref(p.linkedin_url);
+    const li=perfil?`<a class="dec2-li" href="${esc(perfil)}" target="_blank" rel="noopener" title="Abrir LinkedIn">in</a>`:'';
     const melhorEmail=(p.probable_emails||[])[0];
     const emailObj=_mascararEmail(typeof melhorEmail==='string'?melhorEmail:melhorEmail?.email);
     const phoneObj=_mascararTelefone(p.phone);
@@ -3158,8 +3276,8 @@ async function saveDecPhone(id){
 }
 
 /* ══════ INFRAESTRUTURA DE DNS E E-MAIL ══════
-   A ficha comercial mostra só o servidor MX. Aqui embaixo fica o relatório
-   técnico completo (estilo DNS Dumpster), fechado por padrão: registros MX,
+   À vista ficam só o serviço de e-mail e a hospedagem. O relatório técnico
+   completo fica atrás de "Ver mais", fechado ao abrir: registros MX,
    NS, TXT, SOA, CAA, SRV, autenticação de e-mail, hosts com ASN/PTR/banner
    HTTP e o registro do domínio. A coleta é sob demanda (~15-25 s) e o
    resultado fica guardado no lead — abrir de novo é instantâneo. */
@@ -3167,8 +3285,8 @@ const VERIF_LABELS={google_verify:'Google',ms_verify:'Microsoft',fb_verify:'Face
 const _dnsFull={};    // leadId → relatório completo já coletado
 const _dnsBusy={};    // leadId → coleta em andamento
 
-/* Servidor MX de menor prioridade — é o que a ficha mostra no lugar do nome
-   comercial do provedor. */
+/* Servidor MX de menor prioridade: o que a ficha mostra quando o serviço por
+   trás dele não foi reconhecido. */
 function primaryMx(data){
   const list=(data.dns_report&&data.dns_report.mx)||data.mx_records||[];
   if(!list.length)return null;
@@ -3189,30 +3307,23 @@ function _fmtTtl(s){
   return s+'s';
 }
 
-/* Casca da seção: cabeçalho clicável com os chips de resumo + corpo vazio. */
+/* Os dois dados à vista e o "Ver mais", com o corpo do relatório ainda vazio. */
 function renderInfra(data){
-  const e=(s)=>esc(String(s==null?'':s));
-  const dns=data.dns_report||null;
   const mx=primaryMx(data);
   if(!data.domain&&!mx)return'';
-  const provider=data.mx_provider||(dns&&dns.mx_provider);
-  const chips=[
-    provider?`<span class="dnsx-chip accent">${e(provider)}</span>`:'',
-    data.hosting_provider?`<span class="dnsx-chip">${e(data.hosting_provider)}</span>`:'',
-    dns&&dns.spf?'<span class="dnsx-chip ok">SPF</span>':'',
-    dns&&dns.dmarc?'<span class="dnsx-chip ok">DMARC</span>':'',
-  ].filter(Boolean).join('');
-  return `<section class="dnsx" id="dnsx">
-    <button type="button" class="dnsx-toggle" id="dnsx-toggle" aria-expanded="false" onclick="toggleDnsPanel()">
-      <span class="infra-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>
-      <span class="dnsx-txt">
-        <span class="dnsx-title">Relatório DNS completo</span>
-        <span class="dnsx-sub">Servidores, segurança de e-mail e titular do domínio</span>
-      </span>
-      <span class="dnsx-chips">${chips}</span>
-      <span class="dnsx-chev"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg></span>
+  const provider=data.mx_provider||(data.dns_report&&data.dns_report.mx_provider);
+  const dado=(lbl,val,mono)=>`<div class="data-cell"><span class="data-lbl">${lbl}</span><span class="data-val${val?(mono?' mono':''):' muted'}">${val?esc(val):'Não identificado'}</span></div>`;
+  return `<section class="dnsx" id="dnsx" aria-labelledby="dnsx-title">
+    <h4 class="dnsx-title" id="dnsx-title">Domínio e hospedagem</h4>
+    <div class="dnsx-fatos">
+      ${dado('Servidor de e-mail',provider||(mx&&mx.host),!provider)}
+      ${dado('Hospedagem do site',data.hosting_provider)}
+    </div>
+    <button type="button" class="dnsx-toggle" id="dnsx-toggle" aria-expanded="false" aria-controls="dnsx-body" onclick="toggleDnsPanel()">
+      <span id="dnsx-toggle-txt">Ver mais</span>
+      <span class="dnsx-chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span>
     </button>
-    <div class="dnsx-body" id="dnsx-body" hidden></div>
+    <div class="dnsx-body" id="dnsx-body" role="region" aria-label="Relatório DNS completo" hidden></div>
   </section>`;
 }
 
@@ -3224,33 +3335,39 @@ async function toggleDnsPanel(){
   const open=!sec.classList.contains('open');
   sec.classList.toggle('open',open);
   btn.setAttribute('aria-expanded',open?'true':'false');
+  document.getElementById('dnsx-toggle-txt').textContent=open?'Ver menos':'Ver mais';
   body.hidden=!open;
   if(!open)return;
   const id=currentLeadId;
   if(_dnsFull[id]){body.innerHTML=renderDnsFull(_dnsFull[id]);return;}
-  if(_dnsBusy[id])return;
   await loadDnsReport(false);
 }
 
 async function loadDnsReport(refresh){
   const body=document.getElementById('dnsx-body');
   const id=currentLeadId;
-  if(!body||!id||_dnsBusy[id])return;
-  _dnsBusy[id]=true;
+  if(!body||!id)return;
   // O que o enriquecimento já coletou aparece na hora; o relatório completo
   // substitui quando chega — ninguém fica olhando para um spinner vazio.
   body.innerHTML=renderDnsBasic(currentLeadData)+
-    `<div class="dnsx-load"><span class="spinner"></span>Consultando o DNS… pode levar até 25 s.</div>`;
+    `<div class="dnsx-load" role="status"><span class="spinner" aria-hidden="true"></span>Consultando o DNS… pode levar até 25 s.</div>`;
+  if(_dnsBusy[id])return;   // a mesma ficha foi reaberta com a coleta em andamento
+  _dnsBusy[id]=true;
+  // A ficha pode ter sido redesenhada durante a espera: escreve na que está na tela.
+  const mostra=(html)=>{
+    const alvo=document.getElementById('dnsx-body');
+    if(currentLeadId===id&&alvo&&!alvo.hidden)alvo.innerHTML=html;
+  };
   try{
     const resp=await authFetch(`/api/leads/${id}/dns${refresh?'?refresh=true':''}`);
     const json=await resp.json();
     if(!resp.ok||!json.report)throw new Error(json.detail||json.message||'falhou');
     _dnsFull[id]=json.report;
-    if(currentLeadId===id&&!body.hidden)body.innerHTML=renderDnsFull(json.report);
+    mostra(renderDnsFull(json.report));
   }catch(err){
     if(err.message==='not_authenticated')return;
-    body.innerHTML=renderDnsBasic(currentLeadData)+
-      `<div class="dnsx-err">Não foi possível montar o relatório. <a href="#" onclick="loadDnsReport(true);return false">Tentar de novo</a></div>`;
+    mostra(renderDnsBasic(currentLeadData)+
+      `<div class="dnsx-err" role="alert">Não foi possível montar o relatório. <button type="button" class="btn-link" onclick="loadDnsReport(true)">Tentar de novo</button></div>`);
   }finally{_dnsBusy[id]=false;}
 }
 
@@ -3595,7 +3712,7 @@ async function deleteLead(leadId){
     if(resp.ok||resp.status===204){
       _histLeads=_histLeads.filter(l=>l.id!==leadId);
       renderHistory(document.getElementById('history-filter').value);
-    }else alert('Não foi possível excluir. Tente de novo.');
+    }else alert(_detailMsg(await _jsonOrNull(resp),'Não foi possível excluir. Tente de novo.'));
   }catch(e){
     if(e.message!=='not_authenticated')alert('Sem conexão. Tente de novo.');
   }
@@ -3607,6 +3724,20 @@ function openLeadSummary(leadId){
   if(!lead)return;
   document.getElementById('lead-summary-body').innerHTML=renderLeadSummary(lead);
   document.getElementById('lead-summary-modal').classList.add('open');
+  if(lead.ai_summary)_resumoNoPopup(lead);
+}
+/* Só mostra resumo já guardado, na versão limpa do servidor; não gera nenhum. */
+async function _resumoNoPopup(lead){
+  let txt='';
+  try{
+    const resp=await authFetch(`/api/leads/${lead.id}/ai-summary`,{method:'POST'});
+    const json=await _jsonOrNull(resp);
+    if(resp.ok&&json)txt=lead.ai_summary=json.summary||'';
+  }catch(_){}
+  const box=document.getElementById('ls-about-'+lead.id);
+  if(!box)return;   // o popup já mostra outra empresa
+  if(txt)box.querySelector('.ai-text').textContent=txt;
+  else box.remove();
 }
 function closeLeadSummary(){document.getElementById('lead-summary-modal').classList.remove('open');}
 
@@ -3622,17 +3753,17 @@ function renderLeadSummary(l){
   const li=l.linkedin_url?l.linkedin_url.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,''):'';
   const row=(lbl,val)=>val?`<div class="set-row"><span class="set-lbl">${lbl}</span><span class="set-val">${val}</span></div>`:'';
   const rows=[
-    row('Site',ws?`<a class="data-val link" href="${l.website}" target="_blank" rel="noopener">${esc(ws)}</a>`:''),
-    row('LinkedIn',l.linkedin_url?`<a class="data-val link" href="${l.linkedin_url}" target="_blank" rel="noopener">${esc(li)}</a>${cb(l.linkedin_confidence)}`:''),
+    row('Site',ws?`<a class="data-val link" href="${esc(_linkedinHref(l.website))}" target="_blank" rel="noopener">${esc(ws)}</a>`:''),
+    row('LinkedIn',l.linkedin_url?`<a class="data-val link" href="${esc(_linkedinHref(l.linkedin_url))}" target="_blank" rel="noopener">${esc(li)}</a>${cb(l.linkedin_confidence)}`:''),
     row('Funcionários',emp?esc(String(emp)):''),
     row('Localização',l.location?esc(l.location):''),
     row('Setor',l.sector?esc(l.sector):''),
-    row('E-mail',l.mx_provider?`<span class="mx-tag">${esc(l.mx_provider)}</span>${cb(l.mx_provider_confidence)}`:''),
+    row('Servidor de e-mail',l.mx_provider?`<span class="mx-tag">${esc(l.mx_provider)}</span>${cb(l.mx_provider_confidence)}`:''),
     row('Estágio',`<span class="stage-chip">${STAGE_LABELS[l.stage||'novo']||esc(l.stage||'')}</span>`),
     row('Tier',l.tier!==undefined?`${tierBadgeHtml(l,{long:true})}${l.tier_reason?`<small class="ls-tier-why">${esc(l.tier_reason)}</small>`:''}`:''),
     row('Analisado em',new Date(l.created_at).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'})),
   ].join('');
-  const ai=l.ai_summary?`<div class="ai-box" style="margin:16px 0 0"><div class="ai-title">${IC_SPARK} Resumo IA</div><div class="ai-text">${esc(l.ai_summary)}</div></div>`:'';
+  const ai=l.ai_summary?`<section class="ls-about" id="ls-about-${Number(l.id)}"><h4>${IC_SPARK} Sobre a empresa</h4><p class="ai-text" aria-live="polite">Carregando…</p></section>`:'';
   return `
     <div class="ls-hdr">
       <div class="ls-co">
@@ -4026,6 +4157,8 @@ function renderSettings(me,conns,wa,lusha){
       <div class="set-pane">${paineis}</div>
     </div>`;
   abrirTelaDaSecao(_setTab);
+  const crm=document.getElementById('crm-leitura');
+  if(crm&&typeof crmConnectPanel==='function')crmConnectPanel(crm);
 }
 
 /* ══════ EXTENSÃO: código de pareamento ══════ */
@@ -4256,7 +4389,7 @@ function _lushaSaldo(lusha){
   const uso=(lim&&lim.restante!==null&&lim.restante!==undefined&&lim.limite)
     ?`<div class="lu-linha">Requisições hoje: ${lim.limite-lim.restante} de ${lim.limite}</div>`:'';
 
-  return `<div class="lu-box">
+  return `<div id="crm-leitura"></div><div class="lu-box">
     <div class="lu-topo">${saldo}</div>
     ${uso}
     <div class="lu-custos">
@@ -5196,9 +5329,55 @@ async function loadManualContacts(){
     _mc=Array.isArray(lista)?lista:[];
     document.getElementById('mc-add')?.removeAttribute('hidden');
     renderManualContacts();
+    if(!_waStatus)loadWaStatus().finally(_redesenharConvites);
   }catch(e){
     if(e.message!=='not_authenticated')box.innerHTML='<div class="np-empty">Sem conexão. Tente de novo.</div>';
   }
+}
+
+/* ── O número tem WhatsApp? ──
+   Número sem WhatsApp abre um convite por SMS, que ninguém quer mandar. O botão
+   só existe para celular da própria pessoa, e a equipe ensina o resto: depois
+   do clique a tela pergunta o que aconteceu. */
+const _waPergunta=new Set();   // contatos clicados que ainda não têm resposta
+
+function _podeWhatsapp(c){
+  return !!(c&&c.phone&&c.phone_is_mobile===true&&!c.phone_geral&&c.whatsapp!==false);
+}
+
+function _waSituacaoHtml(c){
+  const id=Number(c.id);
+  const corrigir=`<button type="button" class="btn-link" onclick="waResposta(${id},null)">Corrigir</button>`;
+  if(c.phone&&c.whatsapp===false)return `<div class="mc-wa">Este número não tem WhatsApp. ${corrigir}</div>`;
+  if(!_podeWhatsapp(c))return '';
+  if(c.whatsapp===true)return `<div class="mc-wa ok">WhatsApp confirmado ${corrigir}</div>`;
+  if(!_waPergunta.has(id))return '';
+  return `<div class="mc-wa" role="group" aria-label="${esc(`${c.name||'Este contato'} tinha WhatsApp?`)}"><span>Tinha WhatsApp?</span>
+    <button type="button" class="mc-mbtn" onclick="waResposta(${id},true)">Sim</button>
+    <button type="button" class="mc-mbtn" onclick="waResposta(${id},false)">Não</button></div>`;
+}
+
+/* Redesenha só depois de o navegador abrir o link que foi clicado. */
+function waPerguntar(id){
+  const c=_mc.find(x=>x.id===id);
+  if(!c||c.whatsapp!=null)return;
+  _waPergunta.add(id);
+  setTimeout(_redesenharConvites,0);
+}
+
+async function waResposta(id,valor){
+  const lead=currentLeadId;
+  try{
+    const resp=await authFetch(`/api/decisores/${id}`,{method:'PATCH',body:JSON.stringify({whatsapp:valor})});
+    const json=await _jsonOrNull(resp);
+    if(!resp.ok||!json){_toast(_detailMsg(json,'Não foi possível guardar a resposta.'));return;}
+    _waPergunta.delete(id);
+    if(lead!==currentLeadId)return;
+    const c=_mc.find(x=>x.id===id);
+    if(c)c.whatsapp=json.whatsapp;
+    _redesenharConvites();
+    _toast(valor===true?'WhatsApp confirmado.':valor===false?'Botão retirado para toda a equipe.':'Resposta apagada.');
+  }catch(e){if(e.message!=='not_authenticated')_toast('Sem conexão. Tente de novo.');}
 }
 
 const _MC_FONTE={manual:'',lusha:'Lusha',free:'Busca pública',linkedin:'LinkedIn'};
@@ -5206,13 +5385,14 @@ function _mcCardHtml(c){
   const id=Number(c.id);
   const pri=!!c.is_primary;
   const tel=c.phone?_telHref(c.phone):'';
-  const wa=c.phone?_waHref(c.phone):'';
+  const wa=_podeWhatsapp(c)?_waHref(c.phone):'';
   const li=_linkedinHref(c.linkedin_url);
   const fonte=c.source&&c.source!=='manual'?(_MC_FONTE[c.source]||c.source):'';
   const nome=c.name||'Sem nome';
   const contatos=[
     tel?`<a class="mc-act call" href="${esc(tel)}" aria-label="Ligar para ${esc(nome)}">${IC_PHONE} Ligar</a>`:'',
-    wa?`<a class="mc-act wa" href="${esc(wa)}" target="_blank" rel="noopener" aria-label="WhatsApp de ${esc(nome)}">${IC_CHAT} WhatsApp</a>`:'',
+    wa?`<a class="mc-act wa" href="${esc(wa)}" target="_blank" rel="noopener" onclick="waPerguntar(${id})" aria-label="WhatsApp de ${esc(nome)}">${IC_CHAT} WhatsApp</a>`:'',
+    botaoWhatsappHtml(c),
     c.email?`<a class="mc-act" href="mailto:${esc(c.email)}" aria-label="E-mail para ${esc(nome)}">${IC_MAIL} E-mail</a>`:'',
     li?`<a class="mc-act" href="${esc(li)}" target="_blank" rel="noopener" aria-label="LinkedIn de ${esc(nome)}">${IC_LI_SM} LinkedIn</a>`:'',
   ].filter(Boolean).join('');
@@ -5225,6 +5405,7 @@ function _mcCardHtml(c){
       ${c.title?`<div class="mc-title">${esc(c.title)}</div>`:''}
       <div class="mc-sub">${[c.phone,c.email].filter(Boolean).map(esc).join(' · ')||'<span class="muted">Sem telefone nem e-mail.</span>'}</div>
       ${contatos?`<div class="mc-acts">${contatos}</div>`:''}
+      ${_waSituacaoHtml(c)}
     </div>
     <div class="mc-manage">
       <button type="button" class="mc-mbtn" onclick="mcEditar(${id})">Editar</button>
@@ -5841,6 +6022,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
       if(!Conta.segurar())closeAuthModal();
       loadIntegrations();
       if(!wasLoggedIn){
+        if(typeof resumeInvite==='function')resumeInvite();
         if(_pendingRoute){const r=_pendingRoute;_pendingRoute=null;location.hash=r;}
         else nav('inicio');
       }

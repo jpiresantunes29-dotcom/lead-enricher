@@ -22,6 +22,7 @@ from services import mailer
 from services.activity_rules import _ics_escape
 from services.atividades import sem_negocio_encerrado
 from services.contatos import esta_bloqueado
+from services.empresas import visiveis
 from services.equipe import nome_do_membro
 from services.notificacoes import avisar
 
@@ -201,7 +202,7 @@ def reservar(db: Session, slug: str, inicio: datetime, nome: str, email: str,
         lead_id = None
         if contato is not None and contato.lead_id:
             lead_id = db.query(Lead.id).filter(
-                Lead.id == contato.lead_id, Lead.user_id == pagina.user_id).scalar()
+                Lead.id == contato.lead_id, visiveis(pagina.user_id)).scalar()
         notas = [f"Reunião marcada pelo link: {pagina.title}",
                  f"Com: {nome} ({email}{', ' + telefone if telefone else ''})",
                  f"Observação: {observacao}" if observacao else "",

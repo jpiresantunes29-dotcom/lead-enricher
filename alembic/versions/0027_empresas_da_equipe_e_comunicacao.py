@@ -53,6 +53,7 @@ def upgrade() -> None:
 
     op.add_column("quotes", sa.Column("public_token", sa.String(64)))
     op.create_index("ix_decision_makers_lead_id", "decision_makers", ["lead_id"])
+    op.add_column("reveals", sa.Column("contacts", sa.JSON()))
     for tabela in ("decision_makers", "contacts"):
         op.add_column(tabela, sa.Column("whatsapp", sa.Boolean()))
     op.create_index("ix_quotes_public_token", "quotes", ["public_token"], unique=True)
@@ -207,6 +208,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("reveals") as lote:
+        lote.drop_column("contacts")
     for tabela in ("contacts", "decision_makers"):
         with op.batch_alter_table(tabela) as lote:
             lote.drop_column("whatsapp")

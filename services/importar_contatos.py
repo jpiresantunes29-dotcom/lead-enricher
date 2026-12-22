@@ -10,6 +10,7 @@ from services.campos import ErroDeCampo, valores_da_linha
 from services.contatos import (
     AVISO_BLOQUEIO, DadosDoContato, chaves_de_duplicado, nome_comparavel, novo_contato,
 )
+from services.empresas import visiveis
 # A leitura da planilha, os limites e as proteções são os da importação de empresas.
 from services.importer import (
     MAX_ROWS, SpreadsheetError, _normalize_header, parse_spreadsheet,
@@ -82,11 +83,11 @@ def _motivo(erro: ValidationError) -> str:
 
 
 def _empresas(db: Session, membro: Member) -> dict:
-    """Nome e site de cada empresa da pessoa logada, apontando para o cadastro."""
+    """Nome e site de cada empresa da equipe, apontando para o cadastro."""
     achadas = {}
     for id_, nome, dominio in (
         db.query(Lead.id, Lead.company_name, Lead.domain)
-        .filter(Lead.user_id == membro.user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES))
+        .filter(visiveis(membro.user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
         .order_by(Lead.id)
     ):
         for chave in (nome, dominio):

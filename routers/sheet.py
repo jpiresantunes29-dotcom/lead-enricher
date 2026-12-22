@@ -24,17 +24,21 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from middleware.auth import get_current_user
-from models.database import ImportBatch, Lead, get_db
+from models.database import ImportBatch, Lead, Member, get_db
 from models.schemas import (
     CellUpdate, ImportBatchOut, SheetColumn, SheetResponse,
     SheetRowCreate, SheetRowOut, SheetRowsDelete,
 )
+from routers.deals import membro_atual
 from services._utils import normalize_domain
+from services.empresas import empresa_visivel, lotes_visiveis, pode_excluir, visiveis
+from services.exporter import _sanitize
 from services.importer import parse_employee_count
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["sheet"])
+# Quem foi desativado da equipe recebe 403 em todas as rotas daqui.
+router = APIRouter(prefix="/api", tags=["sheet"], dependencies=[Depends(membro_atual)])
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -109,9 +113,9 @@ def _batch_columns(batch: Optional[ImportBatch]) -> List[Dict]:
 
 def _batch_out(db: Session, user_id: str, batch: ImportBatch) -> ImportBatchOut:
     total = db.query(Lead).filter(
-        Lead.user_id == user_id, Lead.import_batch_id == batch.id).count()
+        visiveis(user_id), Lead.import_batch_id == batch.id).count()
     enriched = db.query(Lead).filter(
-        Lead.user_id == user_id, Lead.import_batch_id == batch.id,
+        visiveis(user_id), Lead.import_batch_id == batch.id,
         Lead.status.notin_(("imported", "failed"))).count()
     return ImportBatchOut(
         id=batch.id, filename=batch.filename, sheet_name=batch.sheet_name,
@@ -177,7 +181,7 @@ def get_sheet(
 
     batches = (
         db.query(ImportBatch)
-        .filter(ImportBatch.user_id == user_id, ImportBatch.status == "committed")
+        .filter(lotes_visiveis(user_id), ImportBatch.status == "committed")
         .order_by(ImportBatch.created_at.desc())
         .all()
     )
@@ -189,7 +193,7 @@ def get_sheet(
     elif batches and batch_id != "all":
         batch = batches[0]
 
-    query = db.query(Lead).filter(Lead.user_id == user_id)
+    query = db.query(Lead).filter(visiveis(user_id))
     if batch:
         query = query.filter(Lead.import_batch_id == batch.id)
     if only == "pending":
@@ -241,7 +245,7 @@ def update_cell(
     planilha vai para Lead.cells, preservando o arquivo original.
     """
     user_id = current_user.get("sub")
-    lead = db.query(Lead).filter(Lead.id == body.lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, body.lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Linha não encontrada.")
 
@@ -301,7 +305,7 @@ def create_row(
     if body.batch_id:
         batch = (
             db.query(ImportBatch)
-            .filter(ImportBatch.id == body.batch_id, ImportBatch.user_id == user_id)
+            .filter(ImportBatch.id == body.batch_id, lotes_visiveis(user_id))
             .first()
         )
         if not batch:
@@ -329,7 +333,7 @@ def create_row(
 
     last_row = (
         db.query(Lead.sheet_row)
-        .filter(Lead.user_id == user_id,
+        .filter(visiveis(user_id),
                 Lead.import_batch_id == (batch.id if batch else None))
         .order_by(Lead.sheet_row.desc())
         .first()
@@ -362,17 +366,23 @@ def create_row(
 def delete_rows(
     body: SheetRowsDelete,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(membro_atual),
 ):
-    """Remove linhas selecionadas (o cascade leva decisores e atividades)."""
-    user_id = current_user.get("sub")
+    """
+    Remove linhas selecionadas (o cascade leva decisores e atividades). Tudo ou
+    nada: com uma empresa de colega na seleção, nenhuma é excluída.
+    """
     if not body.ids:
         raise HTTPException(status_code=422, detail="Nenhuma linha selecionada.")
     leads = (
         db.query(Lead)
-        .filter(Lead.user_id == user_id, Lead.id.in_(body.ids[:1000]))
+        .filter(visiveis(membro.user_id), Lead.id.in_(body.ids[:1000]))
         .all()
     )
+    if not all(pode_excluir(membro, lead) for lead in leads):
+        raise HTTPException(status_code=403, detail=(
+            "A seleção tem empresa cadastrada por um colega. Só quem cadastrou "
+            "ou um administrador pode excluí-la."))
     for lead in leads:
         db.delete(lead)
     db.commit()
@@ -399,7 +409,7 @@ def export_sheet(
     batch = None
     if batch_id != "all":
         query_batch = db.query(ImportBatch).filter(
-            ImportBatch.user_id == user_id, ImportBatch.status == "committed")
+            lotes_visiveis(user_id), ImportBatch.status == "committed")
         if batch_id:
             batch = query_batch.filter(ImportBatch.id == batch_id).first()
             if not batch:
@@ -408,7 +418,7 @@ def export_sheet(
             # Mesma escolha do grid: sem lote informado, exporta o mais recente
             batch = query_batch.order_by(ImportBatch.created_at.desc()).first()
 
-    query = db.query(Lead).filter(Lead.user_id == user_id)
+    query = db.query(Lead).filter(visiveis(user_id))
     if batch:
         query = query.filter(Lead.import_batch_id == batch.id)
     if only == "pending":
@@ -433,7 +443,7 @@ def export_sheet(
     ws.title = (batch.sheet_name if batch else "Planilha")[:31] or "Planilha"
 
     for idx, label in enumerate(labels, start=1):
-        cell = ws.cell(row=1, column=idx, value=label)
+        cell = ws.cell(row=1, column=idx, value=_sanitize(str(label)))
         cell.font = Font(bold=True, color="FFFFFF")
         # Colunas do sistema em outra cor: dá para ver o que é seu e o que é nosso
         is_system = idx > len(columns)
@@ -446,6 +456,8 @@ def export_sheet(
             value = values.get(label)
             if isinstance(value, (dict, list)):
                 value = str(value)
+            if isinstance(value, str):
+                value = _sanitize(value)
             ws.cell(row=row_idx, column=col_idx, value=value)
 
     for idx in range(1, len(labels) + 1):

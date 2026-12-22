@@ -11,8 +11,10 @@ from middleware.limites import limiter
 from models.database import Invite, Member, Org, get_db, utcnow
 from routers.deals import membro_atual, travar_organizacao, utc_na_saida
 from routers.privacy import _site_url
+from services.conversas_da_equipe import devolver_conversas
 from services import convites
 from services.contatos import validar_email
+from services.empresas import levar_empresas, quantas_visiveis
 from services.entrada import sem_nulo, texto
 from services.equipe import (
     atualizar_identidade, carteira, membros_da_organizacao, nome_do_membro, transferir_carteira,
@@ -56,6 +58,11 @@ class InviteCreate(BaseModel):
 
 class InviteCode(BaseModel):
     code: Annotated[str, Field(max_length=200)]
+
+
+class InviteAccept(InviteCode):
+    #: A pessoa leu que a equipe vai ver as empresas dela.
+    share_companies: bool = False
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
@@ -193,6 +200,7 @@ def desativar(user_id: IdDaPessoa, body: Deactivate, db: Session = Depends(get_d
         raise HTTPException(status_code=409, detail="Você não pode desativar o próprio acesso.")
     feito = (_transferir(db, membro, pessoa, body.transfer_to, body.include_closed)
              if body.transfer_to else None)
+    devolver_conversas(db, membro.org_id, pessoa.user_id)
     pessoa.active = False
     db.commit()
     return {"member": _saida(pessoa), "transferred": feito}
@@ -307,6 +315,16 @@ def _impedimento(db: Session, membro: Optional[Member], destino: Org) -> Optiona
             "peça o convite para outro e-mail seu.")
 
 
+def _aviso_das_empresas(db: Session, user_id: str, destino: Org) -> Optional[str]:
+    """As empresas vão junto com a pessoa; ela precisa saber disso antes de aceitar."""
+    total = quantas_visiveis(db, user_id)
+    if not total:
+        return None
+    return (f"{'A empresa que você já tem' if total == 1 else f'As {total} empresas que você já tem'} "
+            f"aqui {'vai' if total == 1 else 'vão'} junto. Toda a equipe {destino.name} poderá ver e "
+            "editar os dados, os contatos e as anotações, e os administradores poderão excluir.")
+
+
 @router.post("/invite/preview")
 @limiter.limit("20/minute")
 def ver_convite(request: Request, body: InviteCode, db: Session = Depends(get_db),
@@ -319,12 +337,13 @@ def ver_convite(request: Request, body: InviteCode, db: Session = Depends(get_db
             "invited_by_email": autor.email, "email": convite.email, "role": convite.role,
             "expires_at": utc_na_saida(convite.expires_at),
             "leaving": db.get(Org, membro.org_id).name if membro else None,
-            "blocked": _impedimento(db, membro, destino)}
+            "blocked": _impedimento(db, membro, destino),
+            "companies_notice": _aviso_das_empresas(db, login.get("sub"), destino)}
 
 
 @router.post("/invite/accept")
 @limiter.limit("20/minute")
-def aceitar(request: Request, body: InviteCode, db: Session = Depends(get_db),
+def aceitar(request: Request, body: InviteAccept, db: Session = Depends(get_db),
             login: dict = Depends(get_current_user)):
     destino_id = _convite_valido(db, body.code, login)[0].org_id
     membro = membro_do_usuario(db, login.get("sub"))
@@ -340,6 +359,10 @@ def aceitar(request: Request, body: InviteCode, db: Session = Depends(get_db),
     destino = db.get(Org, destino_id)
     if motivo := _impedimento(db, membro, destino):
         raise HTTPException(status_code=409, detail=motivo)
+    aviso = _aviso_das_empresas(db, membro.user_id, destino)
+    if aviso and not body.share_companies:
+        raise HTTPException(status_code=409, detail=aviso + " Abra o convite de novo para confirmar.")
+    levar_empresas(db, membro.user_id, origem_id, destino_id)
     membro.org_id = destino_id
     membro.role = convite.role
     atualizar_identidade(membro, login)

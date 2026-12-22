@@ -31,6 +31,7 @@
 <link rel="stylesheet" href="/static/css/conversation-team.css?v=1">
 <link rel="stylesheet" href="/static/css/cnpj.css?v=1">
 <link rel="stylesheet" href="/static/css/crm-match.css?v=1">
+<link rel="stylesheet" href="/static/css/quem-decide.css?v=1">
 <link rel="stylesheet" href="/static/css/mfa.css?v=1">
 </head>
 <body class="app-body">
@@ -235,16 +236,16 @@
       <div class="search-primary">
         <div class="sp-head">
           <h2 class="sp-title">Qual empresa você quer analisar?</h2>
-          <p class="sp-sub">Digite o site da empresa. Trazemos porte, e-mail, CNPJ e quem decide.</p>
+          <p class="sp-sub">Digite o site ou o CNPJ da empresa. Trazemos porte, e-mail, CNPJ e quem decide.</p>
         </div>
 
         <div class="hero-search-box" role="search">
           <span class="hero-search-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
           </span>
-          <input id="domain-input" class="hero-search-input" placeholder="Ex.: nubank.com.br"
+          <input id="domain-input" class="hero-search-input" placeholder="Ex.: nubank.com.br ou um CNPJ"
                  type="text" inputmode="url" enterkeyhint="search"
-                 autocomplete="off" spellcheck="false" aria-label="Site da empresa" />
+                 autocomplete="off" spellcheck="false" aria-label="Site ou CNPJ da empresa" />
           <button id="search-btn" class="hero-search-btn" type="button" onclick="enrich()">
             <span id="search-btn-text">Analisar</span>
             <span id="search-btn-spinner" class="spinner" style="display:none"></span>
@@ -581,6 +582,7 @@
 <script src="/static/js/conversation-team.js?v=1"></script>
 <script src="/static/js/cnpj.js?v=1"></script>
 <script src="/static/js/crm-match.js?v=1"></script>
+<script src="/static/js/quem-decide.js?v=1"></script>
 <script src="/static/js/mfa.js?v=1"></script>
 <script src="/static/js/shell.js?v=5"></script>
 </body>

@@ -163,7 +163,7 @@ def test_e164_nunca_inventa_ddi(bruto, esperado):
 
 # ── 5. Cascata: grava e-mail, telefone e cargo ──────────────────────────────
 
-def test_reveal_com_chave_grava_contato_da_lusha(db, monkeypatch):
+def test_contato_pago_fica_so_com_quem_pagou(db, monkeypatch):
     monkeypatch.setattr(lusha, "find_contacts", lambda **k: {
         "provider": "lusha",
         "emails": [{"email": "joao@acme.com", "status": "unknown", "confidence": 92}],
@@ -183,7 +183,16 @@ def test_reveal_com_chave_grava_contato_da_lusha(db, monkeypatch):
     telefone = next(p for p in resultado["phones"] if p["e164"] == "+5511987654321")
     assert telefone["type"] == "mobile"
     assert telefone["source"] == "lusha"
-    assert person.title == "Chief Technology Officer"
+    assert resultado["title"] == "Chief Technology Officer"
+    # O dado pago é só de quem pagou: na base comum não fica nada.
+    assert not person.emails and not person.phones and person.title is None
+    outro = waterfall._payload(db, person, [], True)
+    assert outro["emails"] == [] and outro["phones"] == []
+    # E quem já pagou não paga de novo.
+    monkeypatch.setattr(lusha, "find_contacts", lambda **k: pytest.fail("cobrou duas vezes"))
+    de_novo = waterfall.reveal(db, person, company=company, budget_seconds=0.1,
+                               lusha_api_key="k", pagos=resultado["paid"])
+    assert de_novo["phones"][0]["e164"] == "+5511987654321"
 
 
 def test_credencial_invalida_e_recusada(monkeypatch):

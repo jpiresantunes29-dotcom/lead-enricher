@@ -22,10 +22,12 @@ from sqlalchemy.orm import Session
 
 from middleware.auth import get_current_user
 from middleware.limites import limiter
-from models.database import ImportBatch, Lead, get_db
+from models.database import ImportBatch, Lead, Member, get_db
 from models.schemas import (
     ImportBatchOut, ImportCommitRequest, ImportCommitResponse, ImportPreviewResponse,
 )
+from routers.deals import membro_atual
+from services.empresas import lotes_visiveis, pode_excluir, visiveis
 from services.importer import (
     MAX_FILE_BYTES, MAX_ROWS, SpreadsheetError, identity_keys,
     build_template_csv, build_template_xlsx, parse_spreadsheet,
@@ -33,7 +35,8 @@ from services.importer import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["import"])
+# Quem foi desativado da equipe recebe 403 em todas as rotas daqui.
+router = APIRouter(prefix="/api", tags=["import"], dependencies=[Depends(membro_atual)])
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_MIME = "text/csv; charset=utf-8"
@@ -42,10 +45,10 @@ PREVIEW_ROWS = 50   # o resto o usuário vê na planilha, depois de importar
 
 
 def _existing_keys(db: Session, user_id: str) -> set[str]:
-    """Identidades que o usuário já tem (domínio, LinkedIn ou nome)."""
+    """Identidades que a equipe já tem (domínio, LinkedIn ou nome)."""
     rows = (
         db.query(Lead.domain, Lead.linkedin_url, Lead.company_name)
-        .filter(Lead.user_id == user_id)
+        .filter(visiveis(user_id))
         .all()
     )
     keys = set()
@@ -57,9 +60,10 @@ def _existing_keys(db: Session, user_id: str) -> set[str]:
 
 
 def _get_batch(db: Session, batch_id: str, user_id: str) -> ImportBatch:
+    """As planilhas importadas são da equipe; o rascunho, só de quem enviou."""
     batch = (
         db.query(ImportBatch)
-        .filter(ImportBatch.id == batch_id, ImportBatch.user_id == user_id)
+        .filter(ImportBatch.id == batch_id, lotes_visiveis(user_id))
         .first()
     )
     if not batch:
@@ -108,14 +112,14 @@ async def preview_import(
         logger.exception("Falha inesperada ao ler planilha: %s", e)
         raise HTTPException(status_code=422, detail="Não consegui ler esta planilha.")
 
-    # Marca o que o usuário já tem — o commit decide se pula ou não
+    # Marca o que a equipe já tem — o commit decide se pula ou não
     already = _existing_keys(db, user_id)
     counts = dict(parsed["counts"])
     counts["duplicate_db"] = 0
     for row in parsed["rows"]:
         if row["status"] == "ok" and identity_keys(row["lead"]) & already:
             row["status"] = "duplicate_db"
-            row["reason"] = "Esta empresa já está no seu histórico."
+            row["reason"] = "Esta empresa já está na base da equipe."
             counts["ok"] -= 1
             counts["duplicate_db"] += 1
 
@@ -247,17 +251,17 @@ def list_batches(
     user_id = current_user.get("sub")
     batches = (
         db.query(ImportBatch)
-        .filter(ImportBatch.user_id == user_id, ImportBatch.status == "committed")
+        .filter(lotes_visiveis(user_id), ImportBatch.status == "committed")
         .order_by(ImportBatch.created_at.desc())
         .all()
     )
     out = []
     for batch in batches:
         total = db.query(Lead).filter(
-            Lead.user_id == user_id, Lead.import_batch_id == batch.id
+            visiveis(user_id), Lead.import_batch_id == batch.id
         ).count()
         enriched = db.query(Lead).filter(
-            Lead.user_id == user_id, Lead.import_batch_id == batch.id,
+            visiveis(user_id), Lead.import_batch_id == batch.id,
             Lead.status.notin_(("imported", "failed")),
         ).count()
         out.append(ImportBatchOut(
@@ -271,16 +275,21 @@ def list_batches(
 def delete_batch(
     batch_id: str,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(membro_atual),
 ):
     """Desfaz uma importação: remove o lote e todos os leads que vieram dele."""
-    user_id = current_user.get("sub")
+    user_id = membro.user_id
     batch = _get_batch(db, batch_id, user_id)
     leads = (
         db.query(Lead)
-        .filter(Lead.user_id == user_id, Lead.import_batch_id == batch.id)
+        .filter(visiveis(user_id), Lead.import_batch_id == batch.id)
         .all()
     )
+    if membro.role != "admin" and (
+            batch.user_id != user_id or not all(pode_excluir(membro, lead) for lead in leads)):
+        raise HTTPException(status_code=403, detail=(
+            "Esta planilha tem empresas cadastradas por um colega. "
+            "Peça a um administrador para excluí-la."))
     # Um a um para o cascade do ORM levar junto decisores e atividades —
     # delete() em massa deixaria essas linhas órfãs.
     for lead in leads:

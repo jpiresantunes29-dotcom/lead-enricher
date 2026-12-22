@@ -41,6 +41,10 @@ class DecisionMakerOut(BaseModel):
     probable_emails: Optional[List[Any]] = None  # aceita lista de dicts
     match_confidence: Optional[str] = None
     phone: Optional[str] = None
+    #: O número tem WhatsApp? Nulo = ainda não se sabe.
+    whatsapp: Optional[bool] = None
+    #: O número é da empresa, não da pessoa (services/whatsapp_decisor.py).
+    phone_geral: Optional[bool] = None
 
     # ── Prospecting ────────────────────────────────────────────────────────
     # `lusha_contact_id` sai de propósito: é a chave que gasta crédito de quem
@@ -322,6 +326,7 @@ class DecisionMakerUpdate(BaseModel):
     email: Optional[str] = Field(default=None, max_length=320)
     linkedin_url: Optional[str] = Field(default=None, max_length=500)
     is_primary: Optional[bool] = None
+    whatsapp: Optional[bool] = None
 
 
 class DecisionMakerCreate(DecisionMakerUpdate):

@@ -7,8 +7,8 @@ duplicada em dois lugares é regra que vai divergir; aqui ela é escrita uma vez
 
 Ordem das decisões (a mesma nos dois caminhos):
   1. ficha recente da versão atual  → serve do cache, sem tocar a rede
-  2. tentativa recente do domínio   → reaproveita a ficha (inclui a que morreu
-                                      no meio e a de versão antiga)
+  2. ficha do domínio na equipe     → reaproveita (inclui a do colega, a que
+                                      morreu no meio e a de versão antiga)
   3. grava a ficha "pending" e só então coleta
 """
 import logging
@@ -16,12 +16,16 @@ from dataclasses import dataclass
 from datetime import datetime, UTC, timedelta
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models.database import Lead, Profile, HIDDEN_LEAD_STATUSES
+from models.database import Lead, Member, Org, Profile, HIDDEN_LEAD_STATUSES
 from services._utils import normalize_domain
 from services.domain_finder import find_domain
 from services.importer import looks_like_domain
+from services.empresas import tem_acesso, visiveis
+from services.equipe import nome_do_membro
+from services.orgs import membro_do_usuario
 from services.enricher import enrich_company, ENRICHMENT_VERSION
 from services.tier_classifier import apply_tier
 from services.people.waterfall import ingest_enrichment
@@ -52,39 +56,36 @@ class EnrichOutcome:
         return self.result in (RESULT_CACHED, RESULT_ENRICHED, RESULT_PARTIAL)
 
 
-def _recent_leads(db: Session, domain: str, user_id: str, include_hidden: bool = False):
-    """Fichas do domínio dentro da janela de cache, mais recente primeiro."""
-    cutoff = datetime.now(UTC) - timedelta(days=CACHE_TTL_DAYS)
-    query = db.query(Lead).filter(
-        Lead.user_id == user_id,
-        Lead.domain == domain,
-        Lead.created_at >= cutoff,
-    )
-    if not include_hidden:
-        query = query.filter(Lead.status.notin_(HIDDEN_LEAD_STATUSES))
-    return query.order_by(Lead.created_at.desc())
+def _fichas_do_dominio(db: Session, domain: str, user_id: str):
+    """Fichas do domínio na equipe: as que coletaram algo antes, e a mais nova primeiro."""
+    return db.query(Lead).filter(visiveis(user_id), Lead.domain == domain).order_by(
+        Lead.status.in_(HIDDEN_LEAD_STATUSES), Lead.created_at.desc())
 
 
 def find_cached_lead(db: Session, domain: str, user_id: str) -> Optional[Lead]:
     """
-    Ficha recente do mesmo domínio para o mesmo usuário, se existir.
+    Ficha do mesmo domínio na equipe, coletada há poucos dias, se existir.
 
     Ficha gerada por uma versão anterior da coleta não conta como cache: a
     correção que a tornou obsoleta precisa chegar ao usuário na próxima busca,
     não daqui a 7 dias.
     """
-    return _recent_leads(db, domain, user_id).filter(
-        Lead.enrichment_version == ENRICHMENT_VERSION
+    cutoff = datetime.now(UTC) - timedelta(days=CACHE_TTL_DAYS)
+    return _fichas_do_dominio(db, domain, user_id).filter(
+        Lead.status.notin_(HIDDEN_LEAD_STATUSES),
+        Lead.enrichment_version == ENRICHMENT_VERSION,
+        func.coalesce(Lead.refreshed_at, Lead.created_at) >= cutoff,
     ).first()
 
 
 def find_previous_attempt(db: Session, domain: str, user_id: str) -> Optional[Lead]:
     """
-    Tentativa recente deste domínio — inclusive as que não terminaram (status
-    "pending", tipicamente uma função serverless morta no meio da coleta).
-    Reaproveitá-la é o que impede a mesma empresa virar duas fichas.
+    Ficha deste domínio na equipe, de qualquer idade — inclusive as que não
+    terminaram (status "pending", tipicamente uma função serverless morta no
+    meio da coleta). Reaproveitá-la é o que impede a mesma empresa virar duas
+    fichas quando duas pessoas a pesquisam.
     """
-    return _recent_leads(db, domain, user_id, include_hidden=True).first()
+    return _fichas_do_dominio(db, domain, user_id).first()
 
 
 def enrich_existing_lead(db: Session, profile: Profile, lead: Lead) -> EnrichOutcome:
@@ -166,20 +167,39 @@ def prepare_enrichment(db: Session, profile: Profile, raw_domain: str,
     if existing_lead is not None:
         return PreparedEnrichment(domain=domain, lead=reserve_lead(db, existing_lead))
 
+    if not tem_acesso(db, profile.id):
+        return PreparedEnrichment(outcome=EnrichOutcome(
+            result=RESULT_ERROR, message="Seu acesso a esta equipe foi desativado.",
+            error="acesso_desativado",
+        ))
+    # A ficha nova precisa de uma organização onde nascer.
+    org_id = membro_do_usuario(db, profile.id).org_id
+
     cached = find_cached_lead(db, domain, profile.id)
     if cached:
         logger.info("Cache hit for domain=%s user=%s", domain, profile.id)
+        mensagem = "Dados carregados do cache."
+        if cached.user_id != profile.id and (colega := db.get(Member, cached.user_id)):
+            mensagem = f"{nome_do_membro(colega)} já cadastrou esta empresa. Abrimos a ficha da equipe."
         return PreparedEnrichment(outcome=EnrichOutcome(
-            result=RESULT_CACHED, lead=cached, message="Dados carregados do cache.",
+            result=RESULT_CACHED, lead=cached, message=mensagem,
         ))
 
     # A ficha nasce ANTES da coleta: se o processo morrer no meio, a próxima
     # tentativa continua nesta mesma linha em vez de abrir outra.
-    previous = find_previous_attempt(db, domain, profile.id)
-    lead = previous if previous is not None else Lead(
-        user_id=profile.id, raw_input_domain=raw_domain, domain=domain, status="pending",
-    )
-    return PreparedEnrichment(domain=domain, lead=reserve_lead(db, lead))
+    lead = find_previous_attempt(db, domain, profile.id)
+    if lead is None:
+        # Dois colegas podem pesquisar o mesmo site ao mesmo tempo: um espera o
+        # outro gravar e confere de novo. O commit solta a trava antes da coleta.
+        db.query(Org.id).filter(Org.id == org_id).with_for_update().one()
+        lead = find_previous_attempt(db, domain, profile.id)
+        if lead is None:
+            lead = reserve_lead(db, Lead(
+                user_id=profile.id, raw_input_domain=raw_domain, domain=domain, status="pending",
+            ))
+        else:
+            db.commit()
+    return PreparedEnrichment(domain=domain, lead=lead)
 
 
 def enrich_for_user(db: Session, profile: Profile, raw_domain: str,
@@ -307,7 +327,8 @@ def finish_enrichment(db: Session, profile: Profile, domain: str, lead: Lead,
         )
 
     merge_collected(lead, data)
-    lead.user_id = profile.id
+    # Atualizar a ficha do colega não a tira dele.
+    lead.user_id = lead.user_id or profile.id
     lead.refreshed_at = datetime.now(UTC)
 
     # Classifica no fluxograma de priorização: o tier é o que coloca a

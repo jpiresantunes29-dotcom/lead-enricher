@@ -19,8 +19,8 @@ function quoteLinkPanel(el,o){
   if(o.link_path){
     const url=location.origin+o.link_path;
     const texto=`Olá! Segue o orçamento nº ${o.number}: ${url}`;
-    const fone=(o.contact?.phone||'').replace(/\D/g,'');
-    const zap=`https://wa.me/${fone}?text=${encodeURIComponent(texto)}`;
+    // Sem celular com WhatsApp no contato, a pessoa escolhe para quem mandar.
+    const zap=`${zapDe(o.contact)||'https://wa.me/'}?text=${encodeURIComponent(texto)}`;
     const email=`mailto:${encodeURIComponent(o.contact?.email||'').replace('%40','@')}?subject=${encodeURIComponent('Orçamento nº '+o.number)}&body=${encodeURIComponent(texto)}`;
     corpo=`<label>Link para o cliente<input type="text" readonly value="${esc(url)}" onfocus="this.select()"></label>
       <div class="deal-actions">
