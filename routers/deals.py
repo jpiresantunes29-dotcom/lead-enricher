@@ -28,6 +28,8 @@ from services.entrada import sem_nulo, texto
 from services.equipe import atualizar_identidade, membros_da_organizacao, nome_do_membro
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.filtros import aplicar_filtro, filtro_pedido
+from services.notificacoes import avisar
+from services.tarefas_de_etapa import ao_entrar_na_etapa
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -266,6 +268,7 @@ def _mover(db: Session, membro: Member, negocio: Deal, destino: Stage) -> None:
     _registrar(db, negocio, membro, "moved", **{"from": negocio.stage.name, "to": destino.name})
     negocio.stage = destino
     negocio.stage_since = utcnow()
+    ao_entrar_na_etapa(db, negocio)
 
 
 def _trocar_responsavel(db: Session, membro: Member, negocios: List[Deal], novo: Member) -> None:
@@ -273,6 +276,12 @@ def _trocar_responsavel(db: Session, membro: Member, negocios: List[Deal], novo:
     for negocio in mudam:
         _registrar(db, negocio, membro, "edited", owner_id=[negocio.owner_id, novo.user_id])
         negocio.owner_id = novo.user_id
+    if mudam and novo.user_id != membro.user_id:
+        unico = len(mudam) == 1
+        avisar(db, membro.org_id, novo.user_id, "deal_assigned",
+               f"Você recebeu o negócio {mudam[0].title}" if unico
+               else f"Você recebeu {len(mudam)} negócios",
+               f"negocio-{mudam[0].id}" if unico else "negocios")
     # As tarefas em aberto vão junto: elas aparecem na fila do responsável.
     db.query(Activity).filter(
         Activity.deal_id.in_([n.id for n in mudam]), Activity.type != "note",
@@ -662,6 +671,7 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
     db.add(negocio)
     db.flush()
     _registrar(db, negocio, membro, "created", stage=etapa.name)
+    ao_entrar_na_etapa(db, negocio)
     db.commit()
     return _saida(db, negocio)
 

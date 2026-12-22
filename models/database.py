@@ -5,7 +5,7 @@ from datetime import datetime, UTC
 from dotenv import load_dotenv
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Text, ForeignKey, JSON,
-    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index, Date, Numeric, Table, true,
+    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index, Date, Numeric, Table, false, text, true,
 )
 from sqlalchemy.orm import declarative_base
 # Importado com outro nome porque `Lead.relationship` é uma coluna: dentro do
@@ -78,6 +78,12 @@ class Lead(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(String(36), nullable=True, index=True)  # UUID from Supabase Auth
+    #: A empresa é da organização; `user_id` diz quem a cadastrou.
+    org_id = Column(String(36), ForeignKey("orgs.id", name="fk_leads_org_id", ondelete="SET NULL"),
+                    index=True)
+    #: O que o CRM do usuário respondeu sobre a empresa, e quando foi consultado.
+    crm_match = Column(JSON)
+    crm_checked_at = Column(DateTime(timezone=True))
     raw_input_domain = Column(String(500), nullable=False)
     domain = Column(String(255), index=True)
     company_name = Column(String(255))
@@ -345,6 +351,10 @@ class Conversation(Base):
     # Zera quando um turno acontece dentro do horário comercial: o teto é por
     # noite/fim de semana, não para a vida da conversa.
     after_hours_turns = Column(Integer, nullable=False, default=0)
+    #: Colega que atende. Nulo: quem atende é o dono do número (`user_id`).
+    assigned_to = Column(String(36), index=True)
+    snoozed_until = Column(DateTime(timezone=True))
+    priority = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -952,6 +962,8 @@ class Member(Base):
     email = Column(String(254))
     #: Desativado perde o acesso, mas o histórico dele continua com nome.
     active = Column(Boolean, nullable=False, default=True, server_default=true())
+    #: Escolhas da pessoa, como quais avisos quer receber.
+    preferences = Column(JSON, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -1206,6 +1218,7 @@ class Product(Base):
     description = Column(Text)
     kind = Column(String(10), nullable=False, default="product")   # product | service
     unit = Column(String(20), nullable=False, default="un")
+    category = Column(String(60))
     price_cents = Column(BigInteger, nullable=False, default=0)
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -1231,6 +1244,13 @@ class Quote(Base):
     valid_until = Column(Date)
     notes = Column(Text)
     total_cents = Column(BigInteger, nullable=False, default=0)
+    #: Código do link que o cliente abre sem login. Nulo enquanto não há link.
+    public_token = Column(String(64), unique=True, index=True)
+    sent_at = Column(DateTime(timezone=True))
+    viewed_at = Column(DateTime(timezone=True))
+    answered_at = Column(DateTime(timezone=True))
+    answered_by = Column(String(200))
+    answer_note = Column(String(500))
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -1269,9 +1289,223 @@ class QuoteItem(Base):
     )
 
 
+class MessageTemplate(Base):
+    """Texto pronto de e-mail ou WhatsApp, com variáveis como {{nome}}."""
+    __tablename__ = "message_templates"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    channel = Column(String(10), nullable=False)   # email | whatsapp
+    name = Column(String(80), nullable=False)
+    subject = Column(String(200))
+    body = Column(Text, nullable=False)
+    created_by = Column(String(36), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "channel", "name", name="uq_message_template"),
+        CheckConstraint("channel IN ('email','whatsapp')", name="ck_message_templates_channel"),
+    )
+
+
+class PriceTable(Base):
+    """Lista de preços alternativa, como "Atacado"."""
+    __tablename__ = "price_tables"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(80), nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    items = orm_relationship("PriceTableItem", cascade="all, delete-orphan", passive_deletes=True)
+
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_price_table_name"),)
+
+
+class PriceTableItem(Base):
+    __tablename__ = "price_table_items"
+
+    table_id = Column(Integer, ForeignKey("price_tables.id", ondelete="CASCADE"), primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), primary_key=True,
+                        index=True)
+    price_cents = Column(BigInteger, nullable=False)
+
+    __table_args__ = (CheckConstraint("price_cents >= 0", name="ck_price_table_items_price"),)
+
+
+class BookingPage(Base):
+    """Página pública em que o cliente escolhe um horário com a pessoa da equipe."""
+    __tablename__ = "booking_pages"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(36), nullable=False, index=True)
+    slug = Column(String(60), nullable=False, unique=True)
+    title = Column(String(120), nullable=False)
+    description = Column(String(500))
+    duration_min = Column(Integer, nullable=False, default=30)
+    buffer_min = Column(Integer, nullable=False, default=0)
+    notice_hours = Column(Integer, nullable=False, default=4)
+    max_days = Column(Integer, nullable=False, default=30)
+    #: Horário de Brasília por dia da semana (0 = segunda): {"0": [["09:00", "12:00"]]}.
+    availability = Column(JSON, nullable=False, default=dict)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("duration_min > 0 AND buffer_min >= 0 AND notice_hours >= 0 "
+                        "AND max_days > 0", name="ck_booking_pages_numbers"),
+    )
+
+
+class Booking(Base):
+    __tablename__ = "bookings"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False, index=True)
+    page_id = Column(Integer, ForeignKey("booking_pages.id", ondelete="CASCADE"), nullable=False,
+                     index=True)
+    user_id = Column(String(36), nullable=False)
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), index=True)
+    activity_id = Column(Integer, ForeignKey("activities.id", ondelete="SET NULL"), index=True)
+    name = Column(String(200), nullable=False)
+    email = Column(String(254), nullable=False)
+    phone = Column(String(30))
+    note = Column(String(500))
+    starts_at = Column(DateTime(timezone=True), nullable=False)
+    ends_at = Column(DateTime(timezone=True), nullable=False)
+    status = Column(String(10), nullable=False, default="confirmed")   # confirmed | cancelled
+    cancel_token = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('confirmed','cancelled')", name="ck_bookings_status"),
+        CheckConstraint("ends_at > starts_at", name="ck_bookings_period"),
+        # Duas pessoas não reservam o mesmo início com o mesmo vendedor.
+        Index("uq_bookings_slot", "user_id", "starts_at", unique=True,
+              postgresql_where=text("status = 'confirmed'"),
+              sqlite_where=text("status = 'confirmed'")),
+    )
+
+
+class Notification(Base):
+    """Aviso para uma pessoa da equipe. Criar sempre por `services/notificacoes.avisar`."""
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    kind = Column(String(30), nullable=False)
+    title = Column(String(200), nullable=False)
+    link = Column(String(200))
+    read_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (Index("ix_notifications_user_read", "user_id", "read_at"),)
+
+
+class PushSubscription(Base):
+    """Navegador que aceitou receber avisos."""
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(String(36), nullable=False, index=True)
+    endpoint = Column(String(1000), nullable=False, unique=True)
+    p256dh = Column(String(200), nullable=False)
+    auth = Column(String(100), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class StageTask(Base):
+    """Tarefa criada sozinha quando um negócio entra na etapa."""
+    __tablename__ = "stage_tasks"
+
+    id = Column(Integer, primary_key=True)
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="CASCADE"), nullable=False,
+                      index=True)
+    type = Column(String(20), nullable=False)   # call | email | meeting | task
+    notes = Column(String(500), nullable=False)
+    due_days = Column(Integer, nullable=False, default=0)
+    position = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("type IN ('call','email','meeting','task')", name="ck_stage_tasks_type"),
+        CheckConstraint("due_days BETWEEN 0 AND 365", name="ck_stage_tasks_due"),
+    )
+
+
+class LeadForm(Base):
+    """Formulário público que recebe interessados."""
+    __tablename__ = "lead_forms"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False, index=True)
+    slug = Column(String(60), nullable=False, unique=True)
+    name = Column(String(120), nullable=False)
+    title = Column(String(200), nullable=False)
+    description = Column(String(1000))
+    fields = Column(JSON, nullable=False, default=list)
+    button_text = Column(String(60), nullable=False, default="Enviar")
+    success_text = Column(String(500), nullable=False, default="Recebemos seus dados. Obrigado!")
+    owner_id = Column(String(36))
+    #: Etapa em que nasce um negócio a cada envio. Nula: só entra na caixa.
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="SET NULL"), index=True)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class FormSubmission(Base):
+    """Envio de um formulário: é a caixa de leads."""
+    __tablename__ = "form_submissions"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    form_id = Column(Integer, ForeignKey("lead_forms.id", ondelete="CASCADE"), nullable=False,
+                     index=True)
+    data = Column(JSON, nullable=False, default=dict)
+    utm = Column(JSON, nullable=False, default=dict)
+    status = Column(String(10), nullable=False, default="new")   # new | accepted | discarded
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), index=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="SET NULL"), index=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('new','accepted','discarded')",
+                        name="ck_form_submissions_status"),
+        Index("ix_form_submissions_org_status", "org_id", "status"),
+    )
+
+
+class ConversationNote(Base):
+    """Nota interna da equipe. Fica fora de `wa_messages` para nunca ir ao cliente nem à IA."""
+    __tablename__ = "conversation_notes"
+
+    id = Column(Integer, primary_key=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="CASCADE"),
+                             nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    body = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+conversation_tags = Table(
+    "conversation_tags", Base.metadata,
+    Column("conversation_id", Integer, ForeignKey("conversations.id", ondelete="CASCADE"),
+           primary_key=True),
+    Column("tag_id", Integer, ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True,
+           index=True),
+)
+
+
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "a4d9e2b7c615"
+ALEMBIC_HEAD = "c7f2a9d4e618"
 
 
 def _stamp_alembic_head() -> None:

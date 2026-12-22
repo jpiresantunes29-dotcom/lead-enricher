@@ -382,7 +382,7 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id)){document.getElementById(id).classList.remove('open');if(id==='auth-modal')Conta.fechou();}}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','inicio','relatorios','produtos','orcamentos','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','inicio','relatorios','produtos','orcamentos','agendamento','captacao','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
 
 function nav(route){
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
@@ -407,6 +407,14 @@ const VIEW_META={
   relatorios:{
     title:'Relatórios',
     sub:'Vendas, atividades, equipe e orçamentos no período escolhido.',
+  },
+  agendamento:{
+    title:'Link de agendamento',
+    sub:'O cliente escolhe um horário livre com você.',
+  },
+  captacao:{
+    title:'Captação',
+    sub:'Formulários do seu site e quem respondeu.',
   },
   inicio:{
     title:'Início',
@@ -536,6 +544,8 @@ function applyRoute(troca){
   else if(h==='produtos'&&typeof loadProducts==='function')loadProducts();
   else if(h==='orcamentos'&&typeof loadQuotes==='function')loadQuotes();
   else if(h==='relatorios'&&typeof loadReports==='function')loadReports();
+  else if(h==='agendamento')loadBooking(document.getElementById('agendamento-body'));
+  else if(h==='captacao')loadLeadForms(document.getElementById('captacao-body'));
   else if(h==='dashboard')loadDashboard();
   else if(h==='pipeline')loadPipeline();
   else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
@@ -3743,6 +3753,10 @@ const SET_SECOES=[
   {id:'etiquetas',  lbl:'Etiquetas',   desc:'Negócios e contatos',   icon:IC_TAG, tela:el=>renderTagsAdmin(el)},
   {id:'campos',     lbl:'Campos',      desc:'Negócios e contatos',   icon:IC_FIELDS, tela:el=>renderCustomFieldsAdmin(el)},
   {id:'cadastros',  lbl:'Cadastros',   desc:'Motivos e origens',     icon:IC_LIST, tela:el=>renderCatalogAdmin(el)},
+  {id:'modelos',    lbl:'Modelos',     desc:'E-mail e WhatsApp',     icon:IC_LIST, tela:el=>renderMessageTemplates(el)},
+  {id:'tarefas',    lbl:'Tarefas automáticas', desc:'Ao mudar de etapa', icon:IC_LIST, tela:el=>renderStageTasks(el)},
+  {id:'avisos',     lbl:'Avisos',      desc:'O que você quer receber', icon:IC_LIST, tela:el=>renderNotificationPrefs(el)},
+  {id:'seguranca',  lbl:'Segurança',   desc:'Verificação em duas etapas', icon:IC_USER, tela:el=>renderMfa(el)},
 ];
 
 /* Seção que tem tela própria: carrega só quando é aberta. */
