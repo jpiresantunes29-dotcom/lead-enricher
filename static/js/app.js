@@ -405,8 +405,8 @@ const VIEW_META={
     sub:'Propostas de preço dos seus negócios.',
   },
   relatorios:{
-    title:'Relatórios de vendas',
-    sub:'Resultado das vendas no período escolhido.',
+    title:'Relatórios',
+    sub:'Vendas, atividades, equipe e orçamentos no período escolhido.',
   },
   inicio:{
     title:'Início',

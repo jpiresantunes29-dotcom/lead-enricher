@@ -236,3 +236,7 @@ body:not(.menu-estreito) .nav-area.fechada .nav-area-itens{display:none}
   .ini-que{grid-column:1/-1;grid-row:2}
 }
 @media (prefers-reduced-motion:reduce){.app-sidebar{transition:none}}
+
+/* ══════ CONTA ══════ */
+#auth-ver{margin-top:var(--space-2)}
+#auth-form + .deal-actions{margin-top:var(--space-3)}
