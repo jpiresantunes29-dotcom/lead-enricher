@@ -1,0 +1,45 @@
+{% extends "publica.html" %}
+{% block titulo %}{% if o %}Orçamento nº {{ o.numero }} · {{ o.empresa }}{% else %}Orçamento indisponível{% endif %}{% endblock %}
+{% block conteudo %}
+<link rel="stylesheet" href="/static/css/quote-link.css?v=2">
+<div class="pub-cartao pub-orc">
+{% if not o %}
+  <h1>Orçamento indisponível</h1>
+  <p class="pub-sub">Este link não funciona. Peça um novo a quem enviou.</p>
+{% else %}
+  <h1>Orçamento nº {{ o.numero }}</h1>
+  <p class="pub-sub">{{ o.empresa }}{% if o.validade %} · Válido até {{ o.validade }}{% endif %}</p>
+  <div class="pub-rolagem" role="region" aria-label="Itens do orçamento" tabindex="0">
+    <table>
+      <thead><tr><th>Descrição</th><th class="num">Qtd.</th><th class="num">Preço</th><th class="num">Desc.</th><th class="num">Total</th></tr></thead>
+      <tbody>{% for i in o.itens %}
+        <tr><td>{{ i.descricao }}</td><td class="num">{{ i.quantidade }}</td><td class="num">{{ i.preco }}</td><td class="num">{{ i.desconto }}</td><td class="num">{{ i.total }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if o.desconto %}<p class="soma">Descontos: {{ o.desconto }}</p>{% endif %}
+  <p class="soma total">Total: <strong>{{ o.total }}</strong></p>
+  {% if o.observacoes %}<h2>Observações</h2><p class="obs">{{ o.observacoes }}</p>{% endif %}
+
+  {% if o.situacao == "approved" %}
+    <p class="pub-ok" role="status">Orçamento aprovado{% if o.respondido_por %} por {{ o.respondido_por }}{% endif %}.</p>
+  {% elif o.situacao == "rejected" %}
+    <p class="pub-erro" role="status">Orçamento recusado{% if o.respondido_por %} por {{ o.respondido_por }}{% endif %}.</p>
+  {% else %}
+    <h2>Sua resposta</h2>
+    {% if o.vencido %}<p class="pub-erro">A validade já passou: não é mais possível aprovar.</p>{% endif %}
+    <form id="resposta" method="post" novalidate>
+      <label>Seu nome<input name="name" maxlength="200" autocomplete="name" required></label>
+      <label>Observação (opcional)<textarea name="note" rows="3" maxlength="500"></textarea></label>
+      <p class="pub-erro" role="alert" hidden></p>
+      <div class="botoes">
+        {% if not o.vencido %}<button type="submit" class="pub-btn" value="approve">Aprovar</button>{% endif %}
+        <button type="submit" class="pub-btn sec" value="reject">Recusar</button>
+      </div>
+      <noscript><p class="pub-erro">Ative o JavaScript para responder.</p></noscript>
+    </form>
+  {% endif %}
+{% endif %}
+</div>
+{% endblock %}
+{% block script %}{% if o and o.situacao == "sent" %}<script src="/static/js/orcamento-publico.js?v=1"></script>{% endif %}{% endblock %}

@@ -15,9 +15,9 @@ garante que o dado chegue:
   3. publica.cnpj.ws — ~3 req/min
   4. ReceitaWS       — ~3 req/min
 
-LGPD: guardamos apenas nome e qualificação do sócio. CPF (mesmo mascarado),
-faixa etária e data de entrada são descartados — são dados pessoais que não
-servem ao propósito comercial e só aumentariam o passivo.
+LGPD: o CPF de sócio só sai daqui mascarado e a faixa etária é descartada. O
+enriquecimento guarda nome e qualificação; a data de entrada e o CPF mascarado
+ficam apenas no cartão CNPJ (services/cnpj.py).
 """
 import logging
 import re
@@ -35,6 +35,10 @@ _RECEITAWS_URL = "https://receitaws.com.br/v1/cnpj/{cnpj}"
 _TIMEOUT = 8
 
 CNPJ_RE = re.compile(r"\b(\d{2}[.\s]?\d{3}[.\s]?\d{3}[/\s]?\d{4}[-\s]?\d{2})\b")
+
+# Com letras, só vale pontuado: solto, um código qualquer passaria por CNPJ.
+CNPJ_ALFA_RE = re.compile(
+    r"\b([0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}/[0-9A-Z]{4}-\d{2})\b")
 
 # Qualificações do QSA que indicam poder de decisão
 _DECISION_QUALIFICATIONS = (
@@ -55,15 +59,25 @@ def _only_digits(value: str) -> str:
     return re.sub(r"\D", "", value or "")
 
 
+def normalizar_cnpj(value: str) -> str:
+    """Tira a pontuação e deixa em maiúsculas. O que sobrar fora disso invalida."""
+    return re.sub(r"[.\-/\s]", "", value or "").upper()
+
+
 def is_valid_cnpj(cnpj: str) -> bool:
-    """Valida os dois dígitos verificadores. Evita gastar request com lixo."""
-    digits = _only_digits(cnpj)
-    if len(digits) != 14 or digits == digits[0] * 14:
+    """
+    Valida os dois dígitos verificadores. Evita gastar request com lixo.
+
+    No formato de julho/2026 as 12 primeiras posições aceitam letras; cada
+    caractere vale o código ASCII menos 48 (0-9 valem 0-9, A vale 17).
+    """
+    digits = normalizar_cnpj(cnpj)
+    if not re.fullmatch(r"[0-9A-Z]{12}[0-9]{2}", digits) or digits == digits[0] * 14:
         return False
 
     def check_digit(base: str) -> str:
         weights = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2][-len(base):]
-        total = sum(int(d) * w for d, w in zip(base, weights))
+        total = sum((ord(c) - 48) * w for c, w in zip(base, weights))
         rest = total % 11
         return "0" if rest < 2 else str(11 - rest)
 
@@ -78,6 +92,10 @@ def extract_cnpj(text: str) -> Optional[str]:
         candidate = _only_digits(match.group(1))
         if is_valid_cnpj(candidate):
             return candidate
+    for match in CNPJ_ALFA_RE.finditer(text):
+        candidate = normalizar_cnpj(match.group(1))
+        if is_valid_cnpj(candidate):
+            return candidate
     return None
 
 
@@ -90,6 +108,37 @@ def _is_person(name: str) -> bool:
     if any(marker in low for marker in _LEGAL_ENTITY_MARKERS):
         return False
     return len(_clean_socio_name(name).split()) >= 2
+
+
+def mascarar_documento(valor) -> Optional[str]:
+    """CPF sempre mascarado; CNPJ de sócio pessoa jurídica é público."""
+    bruto = str(valor or "")
+    doc = re.sub(r"[^0-9A-Z*]", "", bruto.upper())
+    so_digitos = _only_digits(bruto)
+    if len(doc) == 14 and "*" not in doc:
+        return f"{doc[:2]}.{doc[2:5]}.{doc[5:8]}/{doc[8:12]}-{doc[12:]}"
+    if len(so_digitos) == 11:
+        meio = so_digitos[3:9]
+    elif len(so_digitos) == 6:
+        meio = so_digitos
+    else:
+        return None
+    return f"***.{meio[:3]}.{meio[3:]}-**"
+
+
+def _socio_extra(documento=None, entrada=None) -> dict:
+    return {"documento": mascarar_documento(documento), "entrada": entrada or None}
+
+
+def _atividades(itens, codigo: str, descricao: str) -> list:
+    saida = []
+    for item in itens or []:
+        texto = str((item or {}).get(descricao) or "").strip()
+        cod = re.sub(r"\D", "", str((item or {}).get(codigo) or ""))
+        # A Receita usa código zero para "não informada".
+        if texto and (not cod or cod.strip("0")):
+            saida.append({"codigo": cod or None, "descricao": texto})
+    return saida
 
 
 def _normalize_brasilapi(data: dict, cnpj: str) -> dict:
@@ -107,6 +156,7 @@ def _normalize_brasilapi(data: dict, cnpj: str) -> dict:
         qsa.append({
             "nome": nome,
             "qualificacao": (socio.get("qualificacao_socio") or "").strip(),
+            **_socio_extra(socio.get("cnpj_cpf_do_socio"), socio.get("data_entrada_sociedade")),
         })
 
     return {
@@ -114,6 +164,14 @@ def _normalize_brasilapi(data: dict, cnpj: str) -> dict:
         "razao_social": data.get("razao_social"),
         "nome_fantasia": data.get("nome_fantasia") or None,
         "situacao": data.get("descricao_situacao_cadastral"),
+        "situacao_data": data.get("data_situacao_cadastral"),
+        "natureza": data.get("natureza_juridica"),
+        "cnae_codigo": data.get("cnae_fiscal"),
+        "secundarias": _atividades(data.get("cnaes_secundarios"), "codigo", "descricao"),
+        "logradouro": " ".join(filter(None, [data.get("descricao_tipo_de_logradouro"),
+                                             data.get("logradouro")])),
+        "numero": data.get("numero"),
+        "complemento": data.get("complemento"),
         "porte": data.get("porte"),
         "cnae": data.get("cnae_fiscal_descricao"),
         "abertura": data.get("data_inicio_atividade"),
@@ -151,6 +209,7 @@ def _normalize_cnpja(data: dict, cnpj: str) -> dict:
             "qualificacao": ((member.get("role") or {}).get("text") or "").strip(),
             # Marcação nativa da fonte: melhor que adivinhar pelo nome
             "pessoa_fisica": person.get("type") == "NATURAL",
+            **_socio_extra(person.get("taxId"), member.get("since")),
         })
 
     address = data.get("address") or {}
@@ -159,6 +218,13 @@ def _normalize_cnpja(data: dict, cnpj: str) -> dict:
         "razao_social": company.get("name"),
         "nome_fantasia": data.get("alias") or None,
         "situacao": (data.get("status") or {}).get("text"),
+        "situacao_data": data.get("statusDate"),
+        "natureza": (company.get("nature") or {}).get("text"),
+        "cnae_codigo": (data.get("mainActivity") or {}).get("id"),
+        "secundarias": _atividades(data.get("sideActivities"), "id", "text"),
+        "logradouro": address.get("street"),
+        "numero": address.get("number"),
+        "complemento": address.get("details"),
         "porte": ((company.get("size") or {}).get("text")),
         "cnae": (data.get("mainActivity") or {}).get("text"),
         "abertura": data.get("founded"),
@@ -196,6 +262,7 @@ def _normalize_cnpjws(data: dict, cnpj: str) -> dict:
             "qualificacao": (qualificacao or "").strip(),
             "pessoa_fisica": "física" in (socio.get("tipo") or "").lower()
                              or "fisica" in (socio.get("tipo") or "").lower(),
+            **_socio_extra(socio.get("cpf_cnpj_socio"), socio.get("data_entrada")),
         })
 
     return {
@@ -203,6 +270,13 @@ def _normalize_cnpjws(data: dict, cnpj: str) -> dict:
         "razao_social": data.get("razao_social"),
         "nome_fantasia": est.get("nome_fantasia") or None,
         "situacao": est.get("situacao_cadastral"),
+        "situacao_data": est.get("data_situacao_cadastral"),
+        "natureza": (data.get("natureza_juridica") or {}).get("descricao"),
+        "cnae_codigo": (est.get("atividade_principal") or {}).get("id"),
+        "secundarias": _atividades(est.get("atividades_secundarias"), "id", "descricao"),
+        "logradouro": " ".join(filter(None, [est.get("tipo_logradouro"), est.get("logradouro")])),
+        "numero": est.get("numero"),
+        "complemento": est.get("complemento"),
         "porte": (data.get("porte") or {}).get("descricao"),
         "cnae": (est.get("atividade_principal") or {}).get("descricao"),
         "abertura": est.get("data_inicio_atividade"),
@@ -232,6 +306,13 @@ def _normalize_receitaws(data: dict, cnpj: str) -> dict:
         "razao_social": data.get("nome"),
         "nome_fantasia": data.get("fantasia") or None,
         "situacao": data.get("situacao"),
+        "situacao_data": data.get("data_situacao"),
+        "natureza": data.get("natureza_juridica"),
+        "cnae_codigo": atividade[0].get("code") if atividade else None,
+        "secundarias": _atividades(data.get("atividades_secundarias"), "code", "text"),
+        "logradouro": data.get("logradouro"),
+        "numero": data.get("numero"),
+        "complemento": data.get("complemento"),
         "porte": data.get("porte"),
         "cnae": atividade[0].get("text") if atividade else None,
         "abertura": data.get("abertura"),
@@ -271,7 +352,7 @@ def lookup_cnpj(cnpj: str, timeout: int = _TIMEOUT) -> Optional[dict]:
     Consulta o CNPJ na cascata gratuita, parando na primeira que responder.
     Cacheado em memória — o mesmo CNPJ não é consultado duas vezes por processo.
     """
-    digits = _only_digits(cnpj)
+    digits = normalizar_cnpj(cnpj)
     if not is_valid_cnpj(digits):
         return None
 
@@ -293,6 +374,43 @@ def lookup_cnpj(cnpj: str, timeout: int = _TIMEOUT) -> Optional[dict]:
 
     logger.info("CNPJ %s não resolvido em nenhuma fonte gratuita", digits)
     return None
+
+
+class CnpjNaoEncontrado(Exception):
+    pass
+
+
+class CnpjIndisponivel(Exception):
+    pass
+
+
+def consultar_cnpj(cnpj: str, timeout: int = 5) -> dict:
+    """
+    Mesma cascata de `lookup_cnpj`, sem cache em memória e separando "não
+    existe" de "nenhuma fonte respondeu". Recebe um CNPJ já validado.
+    """
+    digits = normalizar_cnpj(cnpj)
+    nao_achou = False
+    for name, url_template, parser, _ in _SOURCES:
+        try:
+            resp = requests.get(url_template.format(cnpj=digits), timeout=timeout,
+                                headers={"Accept": "application/json"})
+            if resp.status_code == 404:
+                nao_achou = True
+                continue
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            if not data or data.get("status") == "ERROR":
+                continue
+            result = parser(data, digits)
+            if result.get("razao_social"):
+                return result
+        except (requests.RequestException, ValueError, AttributeError, TypeError) as e:
+            logger.debug("Fonte %s falhou cnpj=%s: %s", name, digits, e)
+    if nao_achou:
+        raise CnpjNaoEncontrado(digits)
+    raise CnpjIndisponivel(digits)
 
 
 def clean_qualification(value: str) -> str:

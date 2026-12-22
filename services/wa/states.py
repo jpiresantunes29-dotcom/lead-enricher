@@ -77,7 +77,8 @@ def start(db: Session, lead: Lead, phone_e164: str, user_id: str,
     """
     conversa = (
         db.query(Conversation)
-        .filter(Conversation.lead_id == lead.id,
+        .filter(Conversation.user_id == user_id,
+                Conversation.lead_id == lead.id,
                 Conversation.phone_e164 == phone_e164)
         .first()
     )

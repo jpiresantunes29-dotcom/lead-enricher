@@ -8,9 +8,10 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from middleware.auth import get_current_user
+from routers.deals import membro_atual
 from models.database import (
     get_db, Activity, CustomerDomain, DecisionMaker, Lead, HIDDEN_LEAD_STATUSES,
 )
@@ -20,9 +21,12 @@ from models.schemas import (
 from services import cadence as cad
 from services.atividades import sem_negocio_encerrado
 from services.domain_list import parse as parse_domains
+from services.empresas import empresa_visivel, visiveis
 from services.tier_classifier import apply_tier, team_of
+from services.whatsapp_decisor import marcar_em_lote
 
-router = APIRouter(prefix="/api", tags=["cadencia"])
+# Quem foi desativado da equipe recebe 403 em todas as rotas daqui.
+router = APIRouter(prefix="/api", tags=["cadencia"], dependencies=[Depends(membro_atual)])
 
 
 def _user(current_user: dict) -> str:
@@ -30,7 +34,7 @@ def _user(current_user: dict) -> str:
 
 
 def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
@@ -118,15 +122,19 @@ def agenda(
         db.query(Activity, Lead)
         .join(Lead, Activity.lead_id == Lead.id)
         .filter(
-            Lead.user_id == user_id,
+            # A fila é de cada pessoa, mesmo com a empresa sendo da equipe.
+            Activity.user_id == user_id,
+            visiveis(user_id),
             Activity.completed_at.is_(None),
             Activity.due_at.isnot(None),
             Activity.due_at < fim,
             Activity.type != "note",
         )
+        .options(selectinload(Lead.decision_makers))
         .order_by(Lead.tier.asc().nullslast(), Activity.due_at.asc())
         .all()
     )
+    marcar_em_lote(db, {lead.id: (lead, lead.decision_makers) for _, lead in rows}.values())
     de_negocios = (
         sem_negocio_encerrado(db.query(Activity))
         .options(joinedload(Activity.deal))
@@ -241,21 +249,22 @@ def tiers_resumo(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = _user(current_user)
-    base = db.query(Lead.tier, Lead.cadence, func.count(Lead.id)).filter(
-        Lead.user_id == user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES),
-    ).group_by(Lead.tier, Lead.cadence)
+    base = db.query(Lead.tier, Lead.cadence, Lead.user_id, func.count(Lead.id)).filter(
+        visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES),
+    ).group_by(Lead.tier, Lead.cadence, Lead.user_id)
     por_tier = {"1": 0, "2": 0, "3": 0, "4": 0, "sem_tier": 0}
     nao_exec = {"1": 0, "2": 0, "3": 0}
-    for tier, cadence, n in base:
+    for tier, cadence, dono, n in base:
         chave = str(tier) if tier else "sem_tier"
         por_tier[chave] = por_tier.get(chave, 0) + n
-        if cadence is None and chave in nao_exec:
+        # O lote da agenda só tira empresas cadastradas pela própria pessoa.
+        if dono == user_id and cadence is None and chave in nao_exec:
             nao_exec[chave] += n
     # Tier suposto por porte desconhecido conta como "a revisar". JSON não
     # filtra igual em SQLite e Postgres, então a conferência é em Python —
     # só a coluna pequena, não a ficha inteira.
     detalhes = db.query(Lead.tier_details).filter(
-        Lead.user_id == user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES),
+        visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES),
         Lead.tier.isnot(None), Lead.tier_manual.is_(None),
     )
     supostos = sum(1 for (d,) in detalhes if isinstance(d, dict) and d.get("needs_review"))
@@ -269,13 +278,13 @@ def reclassificar_todos(
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Classifica de uma vez todas as fichas do usuário. Só relê o banco.
+    Classifica de uma vez todas as fichas da equipe. Só relê o banco.
 
     Existe para a base anterior a esta funcionalidade: sem isso, fichas
     antigas nunca ganhariam tier e nunca entrariam num lote de agendamento.
     """
     user_id = _user(current_user)
-    leads = db.query(Lead).filter(Lead.user_id == user_id,
+    leads = db.query(Lead).filter(visiveis(user_id),
                                   Lead.status.notin_(HIDDEN_LEAD_STATUSES)).all()
     for lead in leads:
         apply_tier(db, lead, user_id, current_user.get("email"))
@@ -307,10 +316,10 @@ def list_clientes(
 
 
 def _reclassificar_dominios(db: Session, current_user: dict, dominios: List[str]) -> int:
-    """Reaplica o tier nas fichas do usuário com esses domínios."""
+    """Reaplica o tier nas fichas da equipe com esses domínios."""
     if not dominios:
         return 0
-    leads = db.query(Lead).filter(Lead.user_id == _user(current_user),
+    leads = db.query(Lead).filter(visiveis(_user(current_user)),
                                   Lead.domain.in_(dominios)).all()
     for lead in leads:
         apply_tier(db, lead, _user(current_user), current_user.get("email"))

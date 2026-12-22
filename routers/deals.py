@@ -23,11 +23,13 @@ from services.campos import Valores, campos_para_tela, nomes_alterados, validar_
 from services.contatos import (
     AVISO_BLOQUEIO, DadosDoContato, buscar_duplicado, esta_bloqueado, novo_contato, opcional,
 )
-from services.empresas import empresa_parecida, nova_empresa, validar_site
+from services.empresas import empresa_parecida, nova_empresa, validar_site, visiveis
 from services.entrada import sem_nulo, texto
 from services.equipe import atualizar_identidade, membros_da_organizacao, nome_do_membro
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.filtros import aplicar_filtro, filtro_pedido
+from services.notificacoes import avisar
+from services.tarefas_de_etapa import ao_entrar_na_etapa, preparar_lote
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -266,6 +268,7 @@ def _mover(db: Session, membro: Member, negocio: Deal, destino: Stage) -> None:
     _registrar(db, negocio, membro, "moved", **{"from": negocio.stage.name, "to": destino.name})
     negocio.stage = destino
     negocio.stage_since = utcnow()
+    ao_entrar_na_etapa(db, negocio)
 
 
 def _trocar_responsavel(db: Session, membro: Member, negocios: List[Deal], novo: Member) -> None:
@@ -273,6 +276,12 @@ def _trocar_responsavel(db: Session, membro: Member, negocios: List[Deal], novo:
     for negocio in mudam:
         _registrar(db, negocio, membro, "edited", owner_id=[negocio.owner_id, novo.user_id])
         negocio.owner_id = novo.user_id
+    if mudam and novo.user_id != membro.user_id:
+        unico = len(mudam) == 1
+        avisar(db, membro.org_id, novo.user_id, "deal_assigned",
+               f"Você recebeu o negócio {mudam[0].title}" if unico
+               else f"Você recebeu {len(mudam)} negócios",
+               f"negocio-{mudam[0].id}" if unico else "negocios")
     # As tarefas em aberto vão junto: elas aparecem na fila do responsável.
     db.query(Activity).filter(
         Activity.deal_id.in_([n.id for n in mudam]), Activity.type != "note",
@@ -356,7 +365,8 @@ def _saida(db: Session, n: Deal, proxima: Optional[datetime] = None,
         "lead": {"id": n.lead.id, "name": n.lead.company_name or n.lead.domain,
                  "domain": n.lead.domain} if n.lead else None,
         "contact": {"id": n.contact.id, "name": n.contact.name, "email": n.contact.email,
-                    "phone": n.contact.phone_e164} if n.contact else None,
+                    "phone": n.contact.phone_e164,
+                    "whatsapp": n.contact.whatsapp} if n.contact else None,
         "owner": responsavel(nomes, n.owner_id), "tags": [resumo(t) for t in n.tags],
     }
 
@@ -572,6 +582,8 @@ def em_lote(body: DealBulk, db: Session = Depends(get_db),
     if body.action not in ("delete", "add_tags", "remove_tags", "set_owner"):
         negocios = [n for n in negocios if (n.status == "open") != (body.action == "open")]
     ids = [n.id for n in negocios]
+    if destino:
+        preparar_lote(db, [n for n in negocios if n.stage_id != destino.id], destino)
     if body.action == "delete":
         _apagar(db, ids)
     elif mexe_em_etiqueta:
@@ -628,7 +640,7 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
                  .filter(Pipeline.org_id == membro.org_id)
                  .order_by(Pipeline.id, Stage.position).first())
     if body.lead_id is not None and not db.query(Lead.id).filter(
-        Lead.id == body.lead_id, Lead.user_id == membro.user_id
+        Lead.id == body.lead_id, visiveis(membro.user_id)
     ).first():
         raise HTTPException(status_code=422, detail="Empresa não encontrada.")
     _exigir_contato(db, membro, body.contact_id)
@@ -662,6 +674,7 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
     db.add(negocio)
     db.flush()
     _registrar(db, negocio, membro, "created", stage=etapa.name)
+    ao_entrar_na_etapa(db, negocio)
     db.commit()
     return _saida(db, negocio)
 

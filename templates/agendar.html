@@ -1,0 +1,47 @@
+{% extends "publica.html" %}
+{% block titulo %}{% if pagina %}{{ pagina.title }}{% else %}Página não encontrada{% endif %}{% endblock %}
+{% block conteudo %}
+{% if not pagina %}
+<div class="pub-cartao">
+  <h1>Página não encontrada</h1>
+  <p class="pub-sub">Confira o endereço com quem enviou o link.</p>
+</div>
+{% else %}
+<div class="pub-cartao" id="ag" data-slug="{{ pagina.slug }}">
+  <h1>{{ pagina.title }}</h1>
+  <p class="pub-sub">Com {{ pessoa }} · {{ pagina.duration_min }} minutos</p>
+  {% if pagina.description %}<p>{{ pagina.description }}</p>{% endif %}
+  <p class="pub-sub" id="ag-fuso">Horários de Brasília.</p>
+  <p id="ag-estado" role="status">Carregando horários…</p>
+  <button type="button" class="pub-btn sec" id="ag-tentar" hidden>Tentar de novo</button>
+  <noscript><p class="pub-erro">Ative o JavaScript para escolher um horário.</p></noscript>
+
+  <form id="ag-form" novalidate hidden>
+    <label>Dia<select name="dia"></select></label>
+    <fieldset>
+      <legend>Horário</legend>
+      <div id="ag-horas"></div>
+    </fieldset>
+    <label>Seu nome<input name="name" maxlength="120" autocomplete="name" required></label>
+    <label>E-mail<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
+    <label>Telefone com DDD (opcional)<input name="phone" type="tel" maxlength="40" autocomplete="tel"></label>
+    <label>Observação (opcional)<textarea name="note" rows="3" maxlength="500"></textarea></label>
+    <div hidden><label>Site<input name="website" tabindex="-1" autocomplete="off" maxlength="200"></label></div>
+    <p class="pub-erro" id="ag-erro" role="alert" hidden></p>
+    <button type="submit" class="pub-btn">Marcar reunião</button>
+  </form>
+
+  <div id="ag-feito" hidden tabindex="-1">
+    <p class="pub-ok"><strong>Reunião marcada.</strong></p>
+    <p id="ag-quando"></p>
+    <p id="ag-email" hidden>Enviamos a confirmação para o seu e-mail.</p>
+    <p id="ag-links"><a id="ag-ics">Baixar para o calendário</a> · <a id="ag-cancelar">Cancelar reunião</a></p>
+    <p class="pub-sub">Guarde o link de cancelamento.</p>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block script %}
+<link rel="stylesheet" href="/static/css/booking.css?v=2">
+<script src="/static/js/agendar-publico.js?v=1"></script>
+{% endblock %}

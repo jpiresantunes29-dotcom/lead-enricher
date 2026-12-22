@@ -25,6 +25,8 @@ from sqlalchemy.orm import Session
 
 from models.database import Activity, DecisionMaker, Lead
 from services.activity_rules import add_business_days
+from services.empresas import visiveis
+from services.whatsapp_decisor import serve_para_whatsapp
 
 #: O fuso dos vendedores. "Agendar para dia 21 às 9h" é 9h de Brasília, não UTC.
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -361,13 +363,17 @@ def montar_lote(candidatos: Dict[int, List[Lead]], total: int,
 
 
 def candidatos_do_lote(db: Session, user_id: str) -> Dict[int, List[Lead]]:
-    """Base não executada, tier 1–3, prospectável, a mais antiga primeiro."""
+    """
+    Base não executada, tier 1–3, prospectável, a mais antiga primeiro. Só o que
+    a própria pessoa cadastrou: a fila de contato não tira empresa do colega.
+    """
     from models.database import HIDDEN_LEAD_STATUSES, RELATIONSHIP_LEAD
 
     leads = (
         db.query(Lead)
         .filter(
             Lead.user_id == user_id,
+            visiveis(user_id),
             Lead.cadence.is_(None),
             Lead.tier.in_((1, 2, 3)),
             Lead.relationship == RELATIONSHIP_LEAD,
@@ -451,7 +457,8 @@ def acao_de(act: Activity, lead: Lead, dm: Optional[DecisionMaker], remetente: s
         "titulo": meta["titulo"],
         "dica": meta.get("dica", ""),
         "tel_url": f"tel:+{digitos}" if digitos else None,
-        "whatsapp_url": f"https://wa.me/{digitos}?text={quote(texto)}" if digitos else None,
+        "whatsapp_url": (f"https://wa.me/{digitos}?text={quote(texto)}"
+                         if serve_para_whatsapp(dm) else None),
         "mailto_url": (f"mailto:{email}?subject={quote(assunto)}&body={quote(corpo)}"
                        if email else None),
     }

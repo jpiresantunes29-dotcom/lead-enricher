@@ -14,6 +14,7 @@ exemplo — vai para os campos do Lead, nunca por cima da célula original.
 import csv
 import io
 import re
+import zipfile
 import unicodedata
 from datetime import date, datetime, time
 from typing import Any, Dict, List, Optional, Tuple
@@ -24,6 +25,8 @@ from ._utils import LINKEDIN_PAGE_RE, normalize_domain
 
 # Limites — protegem a função serverless (60 s na Vercel) e a memória.
 MAX_FILE_BYTES = 15 * 1024 * 1024   # 15 MB
+MAX_COLUNAS = 200
+MAX_ABERTO = 60 * 1024 * 1024
 MAX_ROWS = 5000                     # linhas de dados por importação
 HEADER_SCAN_ROWS = 10               # até onde procuramos a linha de cabeçalho
 
@@ -159,7 +162,14 @@ def _kind_of(value: Any) -> str:
 
 def _read_xlsx_sheets(content: bytes) -> Dict[str, List[List[Any]]]:
     try:
+        # Arquivo pequeno que abre gigante travaria o servidor.
+        with zipfile.ZipFile(io.BytesIO(content)) as pacote:
+            aberto = sum(item.file_size for item in pacote.infolist())
+        if aberto > MAX_ABERTO:
+            raise SpreadsheetError("A planilha é grande demais. Divida em arquivos menores.")
         wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except SpreadsheetError:
+        raise
     except Exception as e:
         raise SpreadsheetError(f"Não consegui ler o arquivo Excel: {e}")
     try:
@@ -167,7 +177,8 @@ def _read_xlsx_sheets(content: bytes) -> Dict[str, List[List[Any]]]:
         limit = MAX_ROWS + HEADER_SCAN_ROWS + 1
         for name in wb.sheetnames:
             ws = wb[name]
-            sheets[name] = [list(row) for row in ws.iter_rows(values_only=True, max_row=limit)]
+            sheets[name] = [list(row[:MAX_COLUNAS])
+                            for row in ws.iter_rows(values_only=True, max_row=limit)]
         return sheets
     finally:
         wb.close()

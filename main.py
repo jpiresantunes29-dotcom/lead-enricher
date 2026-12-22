@@ -1,14 +1,13 @@
 import logging
 import logging.config
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.orm import Session
@@ -19,7 +18,12 @@ from middleware.auth import (
     secret_confere_com_projeto,
     verificacao_por_jwks,
 )
+from middleware.estaticos import ArquivosComCache
 from middleware.limites import LimitePadrao, limiter
+from routers import (
+    message_templates, quote_links, price_tables, booking, notifications,
+    stage_tasks, lead_forms, conversation_team, cnpj, crm_match,
+)
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
 from routers import contacts as contacts_router
@@ -42,6 +46,7 @@ from routers import wa_sandbox as wa_sandbox_router
 from routers import dns_intel as dns_intel_router
 from routers import seo as seo_router
 from services import guides, seo
+from services.paginas import templates
 from services.people import optout
 
 # ── Logging estruturado ───────────────────────────────────────────────────────
@@ -195,6 +200,10 @@ app.add_middleware(LimitePadrao)
 
 
 # ── Cabeçalhos de segurança ───────────────────────────────────────────────────
+#: Única página que outro site pode mostrar dentro dele.
+_PAGINA_DE_FORMULARIO = re.compile(r"/f/[A-Za-z0-9_-]{1,60}")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     """
@@ -203,7 +212,8 @@ async def security_headers(request: Request, call_next):
     """
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    if not _PAGINA_DE_FORMULARIO.fullmatch(request.url.path):
+        response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault(
         "Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()"
@@ -236,8 +246,7 @@ app.add_middleware(
     max_age=3600,
 )
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+app.mount("/static", ArquivosComCache(directory="static"), name="static")
 
 app.include_router(enrichment.router)
 app.include_router(leads.router)
@@ -256,6 +265,16 @@ app.include_router(products_router.router)
 app.include_router(custom_fields_router.router)
 app.include_router(catalog_router.router)
 app.include_router(quotes_router.router)
+app.include_router(message_templates.router)
+app.include_router(quote_links.router)
+app.include_router(price_tables.router)
+app.include_router(booking.router)
+app.include_router(notifications.router)
+app.include_router(stage_tasks.router)
+app.include_router(lead_forms.router)
+app.include_router(conversation_team.router)
+app.include_router(cnpj.router)
+app.include_router(crm_match.router)
 app.include_router(reports_router.router)
 app.include_router(dashboard.router)
 app.include_router(integrations.router)
@@ -329,6 +348,13 @@ def app_page(request: Request):
         seo.context(request, "/app"),
         headers={"X-Robots-Tag": "noindex, nofollow"},
     )
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    # Na raiz, para valer em /app.
+    return FileResponse("static/sw.js", media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache"})
 
 
 # ── Conteúdo indexável (/guias) ──────────────────────────────────────────────

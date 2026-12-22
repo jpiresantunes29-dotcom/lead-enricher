@@ -40,6 +40,7 @@ from models.database import (
 )
 from services.atividades import sem_negocio_encerrado
 from services.cadence import TZ
+from services.empresas import visiveis
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ def _data(dt: Optional[datetime]) -> str:
 
 def _leads_visiveis(db: Session, user_id: str):
     return db.query(Lead).filter(
-        Lead.user_id == user_id,
+        visiveis(user_id),
         Lead.status.notin_(HIDDEN_LEAD_STATUSES),
         Lead.relationship.notin_(_FORA_DO_CONTEXTO),
     )

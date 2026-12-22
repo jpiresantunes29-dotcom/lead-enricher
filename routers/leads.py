@@ -2,24 +2,29 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from models.database import (
-    get_db, DecisionMaker, Lead, HIDDEN_LEAD_STATUSES,
+    get_db, DecisionMaker, Lead, Member, HIDDEN_LEAD_STATUSES,
     RELATIONSHIP_LEAD, RELATIONSHIP_CUSTOMER, RELATIONSHIP_DO_NOT_CONTACT,
 )
 from models.schemas import (
     DecisionMakerCreate, DecisionMakerOut, DecisionMakerUpdate, LeadOut,
     LeadListOut, LeadUpdate, StageUpdate, TierUpdate,
 )
+from services import quem_decide
 from services.activity_rules import PIPELINE_STAGES
 from services.cadence import CADENCES
 from services.tier_classifier import apply_tier
 from services.phone_normalizer import normalize_input
+from services.empresas import empresa_visivel, pode_excluir, visiveis
+from services.whatsapp_decisor import marcar_telefone_geral
 from middleware.auth import get_current_user
+from routers.deals import membro_atual
 
-router = APIRouter(prefix="/api", tags=["leads"])
+# Quem foi desativado da equipe recebe 403 em todas as rotas daqui.
+router = APIRouter(prefix="/api", tags=["leads"], dependencies=[Depends(membro_atual)])
 
 
 def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
@@ -56,7 +61,7 @@ def list_leads(
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Histórico de fichas do usuário.
+    Fichas da equipe.
 
     `sort=score` é o que dá utilidade à nota: sem uma ordem por prioridade, a
     pontuação seria um enfeite no card e a lista continuaria em ordem de
@@ -64,7 +69,7 @@ def list_leads(
     """
     user_id = current_user.get("sub")
     q = db.query(Lead).filter(
-        Lead.user_id == user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES)
+        visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES)
     )
     if stage:
         if stage not in PIPELINE_STAGES:
@@ -103,9 +108,12 @@ def get_lead(
 def delete_lead(
     lead_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(membro_atual),
 ):
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _get_user_lead(db, lead_id, membro.user_id)
+    if not pode_excluir(membro, lead):
+        raise HTTPException(status_code=403, detail=(
+            "Só quem cadastrou a empresa ou um administrador pode excluí-la."))
     db.delete(lead)
     db.commit()
 
@@ -190,7 +198,7 @@ def _get_user_decisor(db: Session, decisor_id: int, user_id: str) -> DecisionMak
     decisor = (
         db.query(DecisionMaker)
         .join(Lead, DecisionMaker.lead_id == Lead.id)
-        .filter(DecisionMaker.id == decisor_id, Lead.user_id == user_id)
+        .filter(DecisionMaker.id == decisor_id, visiveis(user_id))
         .first()
     )
     if not decisor:
@@ -243,6 +251,8 @@ def _aplicar_contato(db: Session, decisor: DecisionMaker, body: DecisionMakerUpd
                 DecisionMaker.lead_id == decisor.lead_id, DecisionMaker.id != decisor.id,
             ).update({DecisionMaker.is_primary: False}, synchronize_session="fetch")
         decisor.is_primary = body.is_primary
+    if "whatsapp" in enviados:
+        decisor.whatsapp = body.whatsapp   # depois do telefone, que ao mudar a apaga
 
 
 @router.get("/leads/{lead_id}/decisores", response_model=List[DecisionMakerOut])
@@ -264,7 +274,18 @@ def list_decisores(
         or any(isinstance(e, dict) and e.get("status") in ("valid", "manual")
                for e in (dm.probable_emails or []))
     ]
+    marcar_telefone_geral(db, lead, salvos)
     return sorted(salvos, key=lambda d: (not d.is_primary, d.source != "manual", d.id))
+
+
+@router.get("/leads/{lead_id}/quem-decide")
+def quem_decide_na_empresa(
+    lead_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """O contato que a ficha destaca: o principal, o CEO ou quem manda mais."""
+    return quem_decide.da_ficha(db, _get_user_lead(db, lead_id, current_user.get("sub")))
 
 
 @router.post("/leads/{lead_id}/decisores", response_model=DecisionMakerOut, status_code=201)

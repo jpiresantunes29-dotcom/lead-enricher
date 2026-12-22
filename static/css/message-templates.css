@@ -1,0 +1,27 @@
+/* Modelos de mensagem (static/js/message-templates.js). Base em styles.css (.deal-*). */
+.mt-admin{min-width:0}
+.mt-lista,.mt-escolhas{display:grid;gap:var(--space-3);margin:0;padding:0;list-style:none}
+.mt-item{display:grid;gap:var(--space-2);min-width:0;padding:var(--space-4)}
+.mt-topo,.mt-rodape{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0}
+.mt-topo strong{min-width:0;overflow-wrap:anywhere}
+.mt-rodape small{color:var(--text-3);overflow-wrap:anywhere}
+.mt-assunto{font-weight:600;overflow-wrap:anywhere}
+.mt-assunto:empty{display:none}
+.mt-texto{white-space:pre-wrap;overflow-wrap:anywhere}
+.mt-trecho{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--text-2);overflow-wrap:anywhere}
+.mt-quebra{overflow-wrap:anywhere}
+.mt-admin mark,.mt-previa mark,.mt-janela mark{padding:0 var(--space-1);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--text)}
+
+.deal-dialog label[hidden],.deal-dialog form[hidden]{display:none}
+.mt-vars{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.mt-previa{display:grid;gap:var(--space-2);min-width:0;padding:var(--space-3);border:1px solid var(--border-2);border-radius:var(--radius-md)}
+
+.mt-janela[open]{display:grid;gap:var(--space-4)}
+.mt-janela [data-mt-janela]{display:grid;gap:var(--space-3);min-width:0}
+.mt-escolhas button{display:grid;gap:var(--space-1);width:100%;min-width:0;padding:var(--space-3);border:1px solid var(--border-2);border-radius:var(--radius-md);background:var(--bg);color:var(--text);text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.mt-escolhas button:hover:enabled{border-color:var(--accent)}
+.mt-escolhas button:disabled{cursor:not-allowed;color:var(--text-3)}
+.mt-escolhas span{color:var(--text-2)}
+.mt-bloqueado,.mt-vazios{padding:var(--space-2) var(--space-3);border-radius:var(--radius-md);background:var(--warn-bg);color:var(--warn)}
+.mt-bloqueado{background:var(--err-bg);color:var(--err)}
+.mt-admin :focus-visible,.mt-janela :focus-visible{outline:2px solid var(--accent);outline-offset:2px}

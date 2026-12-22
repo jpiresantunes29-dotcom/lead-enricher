@@ -179,7 +179,7 @@ def add_email(db: Session, person: Person, email: str, status: str = "unknown",
         if status in ("valid", "invalid", "catch_all"):
             row.verified_at = _now()
     row.confidence = max(row.confidence or 0, int(confidence))
-    if source and (not row.source or confidence >= (row.confidence or 0)):
+    if source and (row.source in (None, "", PAGO) or confidence >= (row.confidence or 0)):
         row.source = source
     if pattern:
         row.pattern = pattern
@@ -212,10 +212,14 @@ def add_phone(db: Session, person: Person, e164: str, formatted: Optional[str] =
     return row
 
 
+# Contato da Lusha é de quem pagou (Reveal.contacts): linha antiga da base comum não aparece.
+PAGO = "lusha"
+
+
 def sorted_emails(person: Person) -> List[PersonEmail]:
     """Melhor primeiro: status confirmado pesa mais que confiança do palpite."""
     return sorted(
-        [e for e in person.emails if e.status != "invalid"],
+        [e for e in person.emails if e.status != "invalid" and e.source != PAGO],
         key=lambda e: (-_STATUS_RANK.get(e.status or "unknown", 1), -(e.confidence or 0)),
     )
 
@@ -223,7 +227,7 @@ def sorted_emails(person: Person) -> List[PersonEmail]:
 def sorted_phones(person: Person) -> List[PersonPhone]:
     type_rank = {"mobile": 0, "fixed_or_mobile": 1, "fixed_line": 2, "company": 3, "unknown": 4}
     return sorted(
-        person.phones,
+        [p for p in person.phones if p.source != PAGO],
         key=lambda p: (-(p.confidence or 0), type_rank.get(p.type or "unknown", 4)),
     )
 

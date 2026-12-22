@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from models.database import get_db
 from services import digest, jobs
+from services.notificacoes import avisar_tarefas_vencendo
 from services.wa import orchestrator
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def rodar_fila(db: Session = Depends(get_db)):
     Antes de processar, também:
     - Enfileira leads que não são revisitados há `STALE_LEAD_DAYS`
       (ver `services/jobs.enqueue_stale_refreshes`)
+    - Avisa as tarefas que vencem nas próximas 24 horas
     - Envia o digest diário (ver `services/digest.enviar_para_todos`)
 
     Estas são as únicas operações que rodam para a base inteira uma vez por
@@ -54,11 +56,13 @@ def rodar_fila(db: Session = Depends(get_db)):
     """
     leads_reenfileirados = jobs.enqueue_stale_refreshes(db)
     resumo_fila = jobs.run_pending(db)
+    avisos = avisar_tarefas_vencendo(db)
     resumo_digest = digest.enviar_para_todos(db)
     return {
         "ok": True,
         "leads_reenfileirados": leads_reenfileirados,
         **resumo_fila,
+        "avisos_de_tarefas": avisos,
         "digest": resumo_digest,
     }
 
