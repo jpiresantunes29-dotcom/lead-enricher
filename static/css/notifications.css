@@ -1,1 +1,51 @@
 /* Sino de avisos e preferências. */
+
+/* ══════ SINO ══════ */
+.notif-sino{position:relative}
+.notif-num{
+  position:absolute;top:0;right:0;min-width:16px;height:16px;padding:0 var(--space-1);border-radius:99px;
+  background:var(--err);color:var(--bg);font-size:10px;font-weight:700;line-height:16px;text-align:center;
+}
+.notif-painel{
+  position:fixed;inset:calc(var(--bar-h) + 6px) var(--space-3) auto auto;margin:0;padding:0;
+  width:min(380px,calc(100vw - 2 * var(--space-3)));max-height:calc(100dvh - var(--bar-h) - var(--space-5));
+  overflow:hidden;border:1px solid var(--border);border-radius:var(--radius-md);
+  background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);font-size:13px;
+}
+.notif-painel:popover-open{display:flex;flex-direction:column}
+.sys-bar .notif-painel :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.notif-topo,.notif-filtros{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3)}
+.notif-topo h2{margin-right:auto;font-size:14px;font-weight:600}
+.notif-x{width:28px;height:28px;border-radius:var(--radius-sm);color:var(--text-2);font-size:18px}
+.notif-x:hover{background:var(--surface)}
+.notif-filtros{border-bottom:1px solid var(--border)}
+.notif-filtros [data-filtro]{padding:var(--space-1) var(--space-3);border-radius:99px;border:1px solid var(--border);color:var(--text-2)}
+.notif-filtros [aria-pressed="true"]{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-text);font-weight:600}
+.notif-filtros .btn-link{margin-left:auto}
+.notif-corpo{position:relative;overflow-y:auto;min-height:0}
+.notif-lista{list-style:none;margin:0;padding:0}
+.notif-lista li{display:flex;align-items:center;border-bottom:1px solid var(--border)}
+.notif-lista li.nova{background:var(--accent-bg);font-weight:600}
+.notif-item{
+  display:grid;flex:1;gap:var(--space-1);min-width:0;padding:var(--space-3);
+  text-align:left;color:var(--text);overflow-wrap:anywhere;
+}
+.notif-item:hover{background:var(--surface)}
+.notif-item small{color:var(--text-3);font-weight:400}
+.notif-ler{width:32px;height:32px;flex-shrink:0;margin-right:var(--space-2);border-radius:var(--radius-sm);color:var(--accent-text)}
+.notif-ler:hover{background:var(--surface-2)}
+.notif-vazio{padding:var(--space-5) var(--space-4);text-align:center;color:var(--text-3);font-size:13px}
+.notif-mais{display:block;margin:var(--space-2) auto}
+.notif-erro{padding:var(--space-2) var(--space-3);background:var(--err-bg);color:var(--err)}
+
+/* ══════ PREFERÊNCIAS ══════ */
+.notif-prefs{display:grid;gap:var(--space-3);min-width:0;margin-bottom:var(--space-4);font-size:13px}
+.notif-prefs h3{font-size:14px;font-weight:600}
+.notif-prefs p{color:var(--text-2)}
+.notif-pc{display:grid;gap:var(--space-3);justify-items:start}
+.notif-tipos{list-style:none;margin:0;padding:0}
+.notif-tipos li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-2) 0;border-bottom:1px solid var(--border)}
+.notif-tipos li>span{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.notif-marca{display:flex;align-items:center;gap:var(--space-2);color:var(--text-2)}
+.notif-marca input{width:16px;height:16px;accent-color:var(--accent)}
+.notif-salvo{min-height:1.4em}

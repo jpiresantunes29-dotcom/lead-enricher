@@ -1,0 +1,45 @@
+{% extends "publica.html" %}
+{% block titulo %}{{ form.title if form else "Formulário não encontrado" }}{% endblock %}
+{% block conteudo %}
+{% if not form %}
+<div class="pub-cartao">
+  <h1>Formulário não encontrado</h1>
+  <p class="pub-sub">O link pode estar errado ou o formulário foi desligado.</p>
+</div>
+{% else %}
+<div class="pub-cartao">
+  <h1>{{ form.title }}</h1>
+  {% if form.description %}<p class="pub-sub">{{ form.description }}</p>{% endif %}
+  <form id="pub-form" data-slug="{{ form.slug }}" novalidate>
+    {% for c in form.fields %}
+      {% set extra = "" if c.required else " (opcional)" %}
+      {% if c.type == "yesno" %}
+      <label>{{ c.label }}{{ extra }}<select name="{{ c.key }}"{% if c.required %} required{% endif %}>
+        <option value="">Escolha</option><option>Sim</option><option>Não</option></select></label>
+      {% elif c.type == "choice" %}
+      <label>{{ c.label }}{{ extra }}<select name="{{ c.key }}"{% if c.required %} required{% endif %}>
+        <option value="">Escolha</option>
+        {% for o in c.options %}<option value="{{ o }}">{{ o }}</option>{% endfor %}</select></label>
+      {% elif c.type == "message" %}
+      <label>{{ c.label }}{{ extra }}<textarea name="{{ c.key }}" rows="4" maxlength="2000"{% if c.required %} required{% endif %}></textarea></label>
+      {% else %}
+      <label>{{ c.label }}{{ extra }}<input name="{{ c.key }}"
+        type="{{ {'email': 'email', 'phone': 'tel'}.get(c.type, 'text') }}"
+        maxlength="{{ {'name': 200, 'email': 254, 'phone': 40, 'company': 200, 'job_title': 120}.get(c.type, 500) }}"
+        {% if c.type in ('name', 'email') %}autocomplete="{{ c.type }}"{% endif %}
+        {% if c.type == 'phone' %}autocomplete="tel" placeholder="(11) 91234-5678"{% endif %}
+        {% if c.required %}required{% endif %}></label>
+      {% endif %}
+    {% endfor %}
+    <div hidden aria-hidden="true"><label>Não preencha<input name="website" tabindex="-1" autocomplete="off"></label></div>
+    <p class="pub-sub">Ao enviar, você concorda com o uso destes dados para entrarem em contato com você.
+      Veja a <a href="/privacidade" target="_blank" rel="noopener">política de privacidade</a>.</p>
+    <p class="pub-erro" id="pub-erro" role="alert" hidden></p>
+    <button type="submit" class="pub-btn">{{ form.button_text }}</button>
+    <noscript><p class="pub-erro">Ative o JavaScript para enviar este formulário.</p></noscript>
+  </form>
+  <p class="pub-ok" id="pub-ok" role="status" tabindex="-1" hidden></p>
+</div>
+{% endif %}
+{% endblock %}
+{% block script %}{% if form %}<script src="/static/js/formulario-publico.js?v=1"></script>{% endif %}{% endblock %}

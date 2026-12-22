@@ -7,6 +7,17 @@
 #view-produtos :focus-visible,#view-orcamentos :focus-visible,.deal-quotes :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .prod-tbl td:first-child,.quote-tbl td:nth-child(2){white-space:normal;min-width:180px;overflow-wrap:anywhere}
 
+/* ── Abas e filtros ── */
+.prod-abas{display:flex;flex-wrap:wrap;gap:var(--space-1);margin:0 0 var(--space-3);border-bottom:1px solid var(--surface-2)}
+.prod-abas [role=tab]{background:none;border:0;border-bottom:2px solid transparent;padding:var(--space-2) var(--space-3);font:inherit;color:var(--text-2);cursor:pointer}
+.prod-abas [aria-selected=true]{color:var(--accent-text);border-bottom-color:var(--accent);font-weight:600}
+#view-produtos .prod-cat{max-width:220px}
+.prod-tbl .prod-cat-cell{white-space:normal;min-width:120px;overflow-wrap:anywhere}
+.quote-tabela{display:grid;gap:var(--space-1);justify-items:start}
+.quote-tabela[hidden]{display:none}
+.quote-tabela label{max-width:100%}
+.quote-tabela select{max-width:100%;min-width:0;height:36px}
+
 /* ── Editor ── */
 .quote-editor{max-width:1040px}
 .quote-editor header{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3)}

@@ -1,1 +1,25 @@
-/* Link de agendamento (#agendamento). */
+/* Link de agendamento: tela da equipe (#agendamento) e escolha de horário pública. */
+
+/* ══════ EQUIPE ══════ */
+.ag-tela{display:grid;gap:var(--space-6);max-width:1040px}
+.ag-tela section{display:grid;gap:var(--space-3);min-width:0}
+.ag-topo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.ag-topo h2{margin:0}
+.ag-lista{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-2)}
+.ag-item{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-4)}
+.ag-info{min-width:0;flex:1 1 240px;overflow-wrap:anywhere}
+.ag-info h3,.ag-info p{margin:0}
+.ag-info p{margin-top:var(--space-1)}
+.ag-tela :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ag-numeros{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:var(--space-3);align-items:end}
+.ag-dia{display:grid;gap:var(--space-2);min-width:0;margin:0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-sm)}
+.ag-periodo{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-2)}
+.deal-dialog .ag-periodo label{flex:1 1 100px;min-width:0}
+.ag-dia>button{justify-self:start}
+
+/* ══════ PÁGINA PÚBLICA ══════ */
+.pub fieldset{margin:0 0 var(--space-4);padding:0;border:0;min-width:0}
+.pub legend{padding:0;margin-bottom:var(--space-1);font-weight:600}
+#ag-horas{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.pub label.ag-hora{display:flex;align-items:center;min-height:2.75rem;margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--text-3);border-radius:var(--radius-md);font-weight:400;cursor:pointer}
+.ag-hora:has(:checked){border-color:var(--accent);background:var(--accent-bg)}

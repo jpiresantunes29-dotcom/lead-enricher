@@ -11,27 +11,19 @@ from sqlalchemy.orm import Session, joinedload
 
 from models.database import Deal, Lead, Member, Org, Product, Quote, QuoteItem, get_db, utcnow
 from routers.deals import (
-    VALOR_MAXIMO, _exigir_aberto, _pode_editar, _registrar, membro_atual, negocio_para_editar,
-    travar_organizacao, utc_na_saida,
+    VALOR_MAXIMO, _pode_editar, membro_atual, negocio_para_editar, travar_organizacao, utc_na_saida,
 )
 from services.busca import contem
 from services.contatos import opcional
 from services.entrada import sem_nulo
 from services.orcamentos import (
-    ITENS_MAXIMO, TOTAL_MAXIMO, copiar_item, numero_curto, total_da_linha, total_dos_itens,
+    ITENS_MAXIMO, TOTAL_MAXIMO, aplicar_situacao, copiar_item, numero_curto, total_da_linha,
+    total_dos_itens, vencido,
 )
 
 router = APIRouter(prefix="/api/quotes", tags=["quotes"])
 
 Situacao = Literal["draft", "sent", "approved", "rejected"]
-#: Aprovado e recusado só saem voltando para rascunho.
-PASSAGENS = {
-    "draft": {"sent", "approved", "rejected"},
-    "sent": {"draft", "approved", "rejected"},
-    "approved": {"draft"},
-    "rejected": {"draft"},
-}
-
 
 # ── Entrada ──────────────────────────────────────────────────────────────────
 def _casas(valor: Decimal, casas: int) -> bool:
@@ -168,6 +160,12 @@ def _completo(db: Session, o: Quote, membro: Member) -> dict:
     contato = o.deal.contact
     return {
         **_resumo(o, membro),
+        # Quem tem o link consegue aprovar: só vai para quem pode editar.
+        "link_path": f"/orcamento/{o.public_token}"
+                     if o.public_token and _pode_editar(membro, o.deal) else None,
+        "sent_at": utc_na_saida(o.sent_at), "viewed_at": utc_na_saida(o.viewed_at),
+        "answered_at": utc_na_saida(o.answered_at), "answered_by": o.answered_by,
+        "answer_note": o.answer_note, "expired": vencido(o),
         "notes": o.notes,
         "seller": db.query(Org.name).filter(Org.id == membro.org_id).scalar(),
         "contact": {"name": contato.name, "email": contato.email,
@@ -286,26 +284,7 @@ def duplicar(quote_id: int, db: Session = Depends(get_db),
 def mudar_situacao(quote_id: int, body: QuoteStatus, db: Session = Depends(get_db),
                    membro: Member = Depends(membro_atual)):
     orcamento, negocio = _para_mudar(db, membro, quote_id)
-    if body.update_deal_value and body.status != "approved":
-        raise HTTPException(status_code=422,
-                            detail="O valor do negócio só muda ao aprovar o orçamento.")
-    muda_valor = body.update_deal_value and negocio.value_cents != orcamento.total_cents
-    # Antes de mexer no orçamento: a recusa não pode deixar nada pela metade.
-    if muda_valor:
-        _exigir_aberto(negocio)
-    if body.status != orcamento.status:
-        if body.status not in PASSAGENS[orcamento.status]:
-            raise HTTPException(status_code=409,
-                                detail="Volte o orçamento para rascunho antes de mudar.")
-        if body.status != "draft" and not orcamento.items:
-            raise HTTPException(status_code=422, detail="Adicione ao menos um item.")
-        orcamento.status = body.status
-    elif not body.update_deal_value:
-        raise HTTPException(status_code=409, detail="O orçamento já está nessa situação.")
-    if muda_valor:
-        _registrar(db, negocio, membro, "edited",
-                   value_cents=[negocio.value_cents, orcamento.total_cents])
-        negocio.value_cents = orcamento.total_cents
+    aplicar_situacao(db, orcamento, negocio, body.status, body.update_deal_value, membro.user_id)
     db.commit()
     return _completo(db, orcamento, membro)
 

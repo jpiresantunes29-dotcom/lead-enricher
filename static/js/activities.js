@@ -352,10 +352,10 @@ async function _atvVinculos(){
 }
 
 async function openActivityForm(data=null){
-  const dlg=document.getElementById('deal-dialog');
+  const dlg=document.getElementById('deal-dialog'),tela=location.hash;
   let vinculos;
   try{vinculos=await _atvVinculos();}catch(e){dealFail(e);return;}
-  if(dlg.open||location.hash!=='#followups')return;
+  if(dlg.open||location.hash!==tela)return;
   if(!data){data=new Date();data.setHours(data.getHours()+1,0,0,0);}
   const grupo=(rotulo,prefixo,lista,nome)=>lista.length
     ?`<optgroup label="${rotulo}">${lista.map(x=>`<option value="${prefixo}:${Number(x.id)}">${esc(nome(x))}</option>`).join('')}</optgroup>`:'';

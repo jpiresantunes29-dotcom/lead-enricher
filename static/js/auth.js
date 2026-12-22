@@ -28,6 +28,7 @@ const Conta=(()=>{
     if(semRede(e))return 'Sem conexão. Verifique a internet e tente de novo.';
     if(c==='invalid_credentials'||/invalid login/i.test(m))return 'E-mail ou senha incorretos.';
     if((e&&e.status===429)||/rate_limit/.test(c))return 'Muitas tentativas. Aguarde um minuto e tente de novo.';
+    if(c==='insufficient_aal')return 'Confirme o código da verificação em duas etapas antes.';
     if(c==='weak_password')return 'Senha fraca. Use mais caracteres, misturando letras e números.';
     if(c==='same_password')return 'A nova senha precisa ser diferente da atual.';
     if(c==='signup_disabled'||c==='email_provider_disabled')return 'O cadastro por e-mail está desligado no momento.';

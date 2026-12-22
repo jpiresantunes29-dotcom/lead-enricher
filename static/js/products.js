@@ -5,7 +5,11 @@
 const PROD_KIND={product:'Produto',service:'Serviço'};
 const QUOTE_STATUS={draft:'Rascunho',sent:'Enviado',approved:'Aprovado',rejected:'Recusado'};
 const QUOTE_FLAG={draft:'',sent:'alerta',approved:'ok',rejected:'atraso'};
-let _prodFilter={q:'',active:'true',page:1};
+let _prodFilter={q:'',active:'true',category:'',page:1};
+let _prodAba='produtos';
+let _categorias=[];
+/* Tabela de preço escolhida no editor: vale só para o que for incluído no orçamento aberto. */
+let _quoteTabela={orcamento:0,tabela:''};
 let _quoteFilter={q:'',status:'',page:1};
 let _products=null;
 let _quote=null;
@@ -32,15 +36,61 @@ function _paginas(total,page,perPage,funcao,um,varios){
 }
 
 /* ══════ PRODUTOS ══════ */
-async function loadProducts(silencioso=false){
-  const carga=++_prodCarga,body=document.getElementById('produtos-body');
-  if(!silencioso){dealNotice('');body.innerHTML=_prodSkeleton('Carregando produtos…');}
-  const f=_prodFilter,p=new URLSearchParams({page:f.page});
+const PROD_ABAS={produtos:'Produtos',tabelas:'Tabelas de preço'};
+
+/* Monta as abas uma vez e devolve o painel onde a aba escreve. */
+function _prodPainel(){
+  const body=document.getElementById('produtos-body');
+  if(!body.querySelector('#prod-painel')){
+    body.innerHTML=`<div class="prod-abas" role="tablist" aria-label="Catálogo" onkeydown="prodTeclas(event)">
+      ${Object.entries(PROD_ABAS).map(([k,n])=>`<button type="button" role="tab" id="prod-aba-${k}" data-aba="${k}" aria-controls="prod-painel" onclick="prodAba('${k}')">${n}</button>`).join('')}
+    </div><div id="prod-painel" role="tabpanel"></div>`;
+  }
+  body.querySelectorAll('[role=tab]').forEach(t=>{
+    const sim=t.dataset.aba===_prodAba;
+    t.setAttribute('aria-selected',sim);
+    t.tabIndex=sim?0:-1;
+  });
+  const painel=body.querySelector('#prod-painel');
+  painel.setAttribute('aria-labelledby','prod-aba-'+_prodAba);
+  return painel;
+}
+
+function prodAba(aba){
+  if(aba===_prodAba)return;
+  _prodAba=aba;
+  _prodPainel().innerHTML='';
+  loadProducts();
+}
+
+function prodTeclas(ev){
+  const abas=Object.keys(PROD_ABAS),i=abas.indexOf(ev.target.dataset.aba);
+  const n={ArrowRight:(i+1)%abas.length,ArrowLeft:(i+abas.length-1)%abas.length,Home:0,End:abas.length-1}[ev.key];
+  if(n===undefined||i<0)return;
+  ev.preventDefault();
+  prodAba(abas[n]);
+  document.getElementById('prod-aba-'+abas[n]).focus();
+}
+
+function _prodParams(){
+  const f=_prodFilter,p=new URLSearchParams();
   if(f.q)p.set('q',f.q);
   if(f.active)p.set('active',f.active);
+  if(f.category)p.set('category',f.category);
+  return p;
+}
+
+async function loadProducts(silencioso=false){
+  const carga=++_prodCarga,body=_prodPainel();
+  if(_prodAba==='tabelas'){if(!silencioso)dealNotice('');renderPriceTables(body);return;}
+  if(!silencioso){dealNotice('');body.innerHTML=_prodSkeleton('Carregando produtos…');}
+  const f=_prodFilter,p=_prodParams();
+  p.set('page',f.page);
   try{
-    const dados=await productApi('?'+p);
+    const [dados,{categories}]=await Promise.all([productApi('?'+p),productApi('/categories')]);
     if(carga!==_prodCarga)return;
+    _categorias=categories;
+    if(f.category&&!categories.includes(f.category)){f.category='';loadProducts(silencioso);return;}
     if(!dados.products.length&&f.page>1){f.page=1;loadProducts(silencioso);return;}
     _products=dados;
     renderProducts();
@@ -52,32 +102,36 @@ async function loadProducts(silencioso=false){
 
 function renderProducts(){
   const {products,total,page,per_page,can_manage}=_products,f=_prodFilter;
-  const filtrado=f.q||f.active!=='true';
+  const filtrado=f.q||f.active!=='true'||f.category;
   const opcao=(v,t)=>`<option value="${v}"${f.active===v?' selected':''}>${t}</option>`;
-  const novo=can_manage?'<button type="button" class="btn-primary" onclick="openProductForm()">Novo produto</button>':'';
+  const novo=can_manage?`<button type="button" class="btn-primary" onclick="openProductForm()">Novo produto</button>
+    <button type="button" class="btn-outline" onclick="openProductImport()">Importar</button>`:'';
   const vazio=filtrado
     ?'<div class="panel"><div class="muted-box">Nenhum produto com esses filtros. <button type="button" class="empty-cta" onclick="clearProductFilter()">Limpar filtros</button></div></div>'
     :`<div class="panel"><div class="muted-box">${can_manage?'Cadastre o que você vende para montar orçamentos mais rápido.':'Ainda não há produtos ativos. Peça a um administrador para cadastrar.'}</div></div>`;
-  document.getElementById('produtos-body').innerHTML=`
+  _prodPainel().innerHTML=`
     <form class="deal-bar" role="search" onsubmit="event.preventDefault();applyProductFilter(this)">
       <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Nome ou código"></label>
+      <label>Categoria<select name="category" class="prod-cat" onchange="this.form.requestSubmit()"><option value="">Todas</option>${_categorias.map(c=>
+        `<option value="${esc(c)}"${f.category===c?' selected':''}>${esc(c)}</option>`).join('')}</select></label>
       <label>Situação<select name="active" onchange="this.form.requestSubmit()">${opcao('true','Ativos')}${opcao('false','Inativos')}${opcao('','Todos')}</select></label>
       <button type="submit" class="btn-outline">Buscar</button>${novo}
+      <button type="button" class="btn-outline" ${total?'':'disabled'} onclick="exportProducts(this)">Exportar CSV</button>
     </form>
     ${products.length?`<div class="panel tbl-scroll" tabindex="0" role="region" aria-label="Lista de produtos"><table class="lead-tbl prod-tbl">
-      <thead><tr><th>Nome</th><th>Código</th><th>Tipo</th><th class="deal-num">Preço</th>${can_manage?'<th><span class="sr-only">Ações</span></th>':''}</tr></thead>
+      <thead><tr><th>Nome</th><th>Código</th><th>Categoria</th><th>Tipo</th><th class="deal-num">Preço</th>${can_manage?'<th><span class="sr-only">Ações</span></th>':''}</tr></thead>
       <tbody>${products.map(p=>`<tr><td><strong>${esc(p.name)}</strong>${p.active?'':' <span class="deal-flag">Inativo</span>'}</td>
-        <td>${esc(p.code||'')}</td><td>${PROD_KIND[p.kind]}</td><td class="deal-num">${dealMoney(p.price_cents)} / ${esc(p.unit)}</td>
+        <td>${esc(p.code||'')}</td><td class="prod-cat-cell">${esc(p.category||'')}</td><td>${PROD_KIND[p.kind]}</td><td class="deal-num">${dealMoney(p.price_cents)} / ${esc(p.unit)}</td>
         ${can_manage?`<td><span class="deal-row-act"><button type="button" class="btn-link" aria-label="Editar ${esc(p.name)}" onclick="openProductForm(${p.id})">Editar</button>
           <button type="button" class="btn-link deal-danger" aria-label="Excluir ${esc(p.name)}" onclick="openProductDelete(${p.id})">Excluir</button></span></td>`:''}</tr>`).join('')}</tbody></table></div>
       ${_paginas(total,page,per_page,'productPage','item','itens')}`:vazio}`;
 }
 
 function applyProductFilter(form){
-  _prodFilter={q:form.elements.q.value.trim(),active:form.elements.active.value,page:1};
+  _prodFilter={q:form.elements.q.value.trim(),active:form.elements.active.value,category:form.elements.category.value,page:1};
   loadProducts();
 }
-function clearProductFilter(){_prodFilter={q:'',active:'true',page:1};loadProducts();}
+function clearProductFilter(){_prodFilter={q:'',active:'true',category:'',page:1};loadProducts();}
 function productPage(n){_prodFilter.page=n;loadProducts();window.scrollTo({top:0});}
 
 function openProductForm(id){
@@ -91,6 +145,8 @@ function openProductForm(id){
       <label>Preço (R$)<input name="price" inputmode="decimal" placeholder="0,00" value="${p?_dinheiroCampo(p.price_cents):''}"></label>
       <label>Unidade<input name="unit" maxlength="20" value="${p?v('unit'):'un'}" placeholder="un, hora, mês"></label>
       <label>Código (opcional)<input name="code" maxlength="60" autocomplete="off" value="${v('code')}"></label>
+      <label>Categoria (opcional)<input name="category" maxlength="60" list="prod-categorias" autocomplete="off" value="${v('category')}" placeholder="Escolha ou escreva"></label>
+      <datalist id="prod-categorias">${_categorias.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
       <label>Descrição (opcional)<textarea name="description" rows="3" maxlength="2000">${v('description')}</textarea></label>
       <label class="deal-check"><input type="checkbox" name="active"${!p||p.active?' checked':''}>Ativo (aparece nos orçamentos)</label>`,
     enviar:async form=>{
@@ -98,7 +154,7 @@ function openProductForm(id){
       if(!e.name.value.trim())throw _campoInvalido('name','Informe o nome.');
       if(price_cents===null)throw _campoInvalido('price','Valor inválido. Use o formato 2.500,00.');
       const corpo={name:e.name.value,kind:e.kind.value,price_cents,unit:e.unit.value.trim()||'un',
-        code:e.code.value,description:e.description.value,active:e.active.checked};
+        code:e.code.value,category:e.category.value,description:e.description.value,active:e.active.checked};
       await productApi(p?'/'+p.id:'',p?'PATCH':'POST',corpo);
       await loadProducts(true);
       dealNotice(p?'Produto salvo.':'Produto cadastrado.');
@@ -112,6 +168,95 @@ function openProductDelete(id){
     titulo:'Excluir este produto?',acao:'Excluir',perigo:true,
     campos:`<p>“${esc(p.name)}” sai do catálogo. Não dá para desfazer.</p>`,
     enviar:async()=>{await productApi('/'+id,'DELETE');await loadProducts(true);dealNotice('Produto excluído.');},
+  });
+}
+
+/* ══════ EXPORTAR E IMPORTAR ══════ */
+async function exportProducts(botao){
+  botao.disabled=true;
+  try{
+    const resp=await authFetch('/api/products/export.csv?'+_prodParams());
+    if(!resp.ok)throw new Error(resp.status===429?'Muitas ações seguidas. Espere um minuto.':'Não foi possível exportar. Tente de novo.');
+    const url=URL.createObjectURL(await resp.blob()),a=document.createElement('a');
+    a.href=url;a.download='produtos.csv';
+    document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(e){dealFail(e);}
+  finally{botao.disabled=false;}
+}
+
+/* FormData define o próprio Content-Type, e o authFetch impõe o de JSON. */
+async function productUpload(passo,corpo){
+  const token=await getToken();
+  if(!token){openAuthModal();throw new Error('not_authenticated');}
+  let resp;
+  try{
+    resp=await fetch('/api/products/import/'+passo,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:corpo});
+  }catch(_){throw new Error('Sem conexão. Tente de novo.');}
+  const j=await resp.json().catch(()=>null);
+  if(resp.ok&&j)return j;
+  throw new Error(typeof j?.detail==='string'?j.detail
+    :resp.status===429?'Muitas ações seguidas. Espere um minuto.'
+    :resp.status===413?'Arquivo grande demais. Divida em partes menores.'
+    :'Não foi possível importar. Tente de novo.');
+}
+
+/* O dialog fecha depois de cada envio, então o passo seguinte abre no próximo ciclo. */
+const _proximoPasso=passo=>{if(document.getElementById('deal-dialog').open)setTimeout(passo);};
+
+function openProductImport(){
+  dealDialog({
+    titulo:'Importar produtos: arquivo',acao:'Ler arquivo',largo:true,
+    campos:`<p>Envie um CSV ou XLSX com uma linha por produto e os títulos das colunas na primeira linha.</p>
+      <label>Arquivo<input type="file" name="arquivo" accept=".csv,.xlsx,.xlsm" autofocus></label>`,
+    enviar:async form=>{
+      const arquivo=form.elements.arquivo.files[0];
+      if(!arquivo)throw _campoInvalido('arquivo','Escolha um arquivo.');
+      const corpo=new FormData();
+      corpo.append('file',arquivo,arquivo.name);
+      const previa=await productUpload('preview',corpo);
+      _proximoPasso(()=>openProductMapping(arquivo,previa));
+    },
+  });
+}
+
+const PROD_IMPORT={name:'Nome',code:'Código',price:'Preço',category:'Categoria',kind:'Tipo',unit:'Unidade',description:'Descrição',active:'Ativo'};
+
+function openProductMapping(arquivo,{columns,mapping,total,rows}){
+  const campo=([chave,rotulo])=>`<label>${rotulo}<select name="${chave}"><option value="">Não importar</option>${
+    columns.map((c,i)=>`<option value="${i}"${mapping[chave]===i?' selected':''}>${esc(c)}</option>`).join('')}</select></label>`;
+  dealDialog({
+    titulo:'Importar produtos: conferir colunas',acao:'Importar',largo:true,
+    campos:`<p>${total} linha(s) no arquivo. Primeiras linhas:</p>
+      <div class="contact-preview" tabindex="0" role="region" aria-label="Amostra do arquivo"><table class="lead-tbl"><thead><tr>${columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v.length>60?v.slice(0,60)+'…':v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="contact-map">${Object.entries(PROD_IMPORT).map(campo).join('')}</div>
+      <label>Quando o código já existe no catálogo<select name="duplicates"><option value="">Escolha</option>
+        <option value="skip">Pular a linha</option><option value="update">Atualizar o produto</option></select></label>
+      <p class="deal-muted">Ao atualizar, célula vazia não apaga nada. Linha sem código sempre cria um produto novo.</p>`,
+    enviar:async form=>{
+      const escolhas={};
+      Object.keys(PROD_IMPORT).forEach(k=>{const v=form.elements[k].value;if(v!=='')escolhas[k]=Number(v);});
+      if(!('name' in escolhas)&&!('code' in escolhas))throw _campoInvalido('name','Escolha a coluna do nome.');
+      if(!form.elements.duplicates.value)throw _campoInvalido('duplicates','Escolha o que fazer com código repetido.');
+      const corpo=new FormData();
+      corpo.append('file',arquivo,arquivo.name);
+      corpo.append('mapping',JSON.stringify(escolhas));
+      corpo.append('duplicates',form.elements.duplicates.value);
+      const r=await productUpload('commit',corpo);
+      loadProducts(true);
+      _proximoPasso(()=>openProductResult(r));
+    },
+  });
+}
+
+function openProductResult({created,updated,skipped,errors}){
+  dealDialog({
+    titulo:'Importar produtos: resultado',acao:'Concluir',largo:true,
+    campos:`<p><strong>${created}</strong> cadastrado(s), <strong>${updated}</strong> atualizado(s), <strong>${skipped}</strong> pulado(s), <strong>${errors.length}</strong> com erro.</p>
+      ${errors.length?`<p>Corrija estas linhas e importe de novo.</p>
+      <ul class="contact-errors" tabindex="0" aria-label="Linhas com erro">${errors.map(e=>`<li><strong>Linha ${Number(e.row)}</strong> ${esc(e.message)}</li>`).join('')}</ul>`:''}`,
+    enviar:async()=>{},
   });
 }
 
@@ -291,8 +436,10 @@ function renderQuote(){
       <header><h2>Orçamento nº ${o.number}</h2>${quoteFlag(o.status)}</header>
       <p>Negócio: <a class="btn-link" href="#negocio-${o.deal.id}">${esc(o.deal.title)}</a>${o.deal.company?`, ${esc(o.deal.company)}`:''}</p>
       ${o.can_edit?'':'<p class="deal-muted">Só o responsável pelo negócio ou um administrador pode alterar este orçamento.</p>'}
-      <form novalidate oninput="quoteChanged()" onsubmit="event.preventDefault();saveQuote()">
+      <form novalidate oninput="if(event.target.name!=='tabela')quoteChanged()" onsubmit="event.preventDefault();saveQuote()">
         <h3>Itens</h3>
+        ${editavel?`<div class="quote-tabela" hidden><label>Tabela de preço<select name="tabela" onchange="quoteSetTable(this.value)"></select></label>
+          <p class="deal-muted">Vale para os itens que você incluir agora. Os que já estão na lista não mudam.</p></div>`:''}
         <ol class="quote-lines">${o.items.map(quoteLine).join('')}</ol>
         ${editavel?'<div><button type="button" class="btn-outline" onclick="addQuoteLine()">Adicionar item</button></div>':''}
         <p class="quote-total" role="status">Total: <strong id="quote-total"></strong></p>
@@ -300,8 +447,35 @@ function renderQuote(){
         <label>Observações<textarea name="notes" rows="4" maxlength="5000"${editavel?'':' disabled'}>${esc(o.notes||'')}</textarea></label>
       </form>
       <div class="deal-actions">${acoes.join('')}</div>
-    </article>`;
+    </article>
+    <div id="quote-link"></div>`;
   quoteTotals();
+  if(editavel)loadQuoteTables();
+  quoteLinkPanel(document.getElementById('quote-link'),o);
+}
+
+/* ══════ TABELA DE PREÇO NO EDITOR ══════ */
+async function loadQuoteTables(){
+  const id=_quote.id;
+  if(_quoteTabela.orcamento!==id){_quoteTabela={orcamento:id,tabela:''};_catalogo.clear();}
+  try{
+    const {tables}=await funnelApi('/api/price-tables');
+    const campo=document.querySelector('#orcamentos-body .quote-tabela select');
+    if(!campo||_quote?.id!==id)return;
+    const ativas=tables.filter(t=>t.active);
+    if(!ativas.some(t=>String(t.id)===_quoteTabela.tabela))quoteSetTable('');
+    campo.innerHTML='<option value="">Preço normal</option>'+ativas.map(t=>
+      `<option value="${t.id}"${String(t.id)===_quoteTabela.tabela?' selected':''}>${esc(t.name)}</option>`).join('');
+    campo.closest('.quote-tabela').hidden=!ativas.length;
+  }catch(e){
+    if(e.message!=='not_authenticated')dealNotice('Não deu para carregar as tabelas de preço. Os itens usam o preço normal.',true);
+  }
+}
+
+function quoteSetTable(valor){
+  _quoteTabela.tabela=valor;
+  _catalogo.clear();
+  document.querySelectorAll('#orcamentos-body .quote-line datalist').forEach(d=>{d.innerHTML='';});
 }
 
 function quoteTotals(){
@@ -334,7 +508,8 @@ function removeQuoteLine(botao){
 }
 
 const _catalogo=new Map();
-const _produtoRotulo=p=>`${p.name}${p.code?` · ${p.code}`:''} · ${dealMoney(p.price_cents)}`;
+const _precoDe=p=>p.table_cents??p.price_cents;
+const _produtoRotulo=p=>`${p.name}${p.code?` · ${p.code}`:''} · ${dealMoney(_precoDe(p))}`;
 const _buscaDaLinha=new WeakMap();
 let _produtoEspera;
 function quoteSearchProduct(campo){
@@ -342,7 +517,7 @@ function quoteSearchProduct(campo){
   if(p){
     li.dataset.product=p.id;li.dataset.unit=p.unit;
     li.querySelector('[data-c="description"]').value=p.name;
-    li.querySelector('[data-c="price"]').value=_dinheiroCampo(p.price_cents);
+    li.querySelector('[data-c="price"]').value=_dinheiroCampo(_precoDe(p));
     quoteChanged();
     return;
   }
@@ -350,12 +525,16 @@ function quoteSearchProduct(campo){
   const carga=(_buscaDaLinha.get(campo)||0)+1;
   _buscaDaLinha.set(campo,carga);
   _produtoEspera=setTimeout(async()=>{
+    const tabela=_quoteTabela.tabela;
     try{
-      const {products}=await productApi('?active=true&per_page=20&q='+encodeURIComponent(txt));
-      if(_buscaDaLinha.get(campo)!==carga||!campo.isConnected)return;
+      const {products}=await productApi('?active=true&per_page=20&q='+encodeURIComponent(txt)+(tabela?'&price_table='+Number(tabela):''));
+      if(_buscaDaLinha.get(campo)!==carga||!campo.isConnected||tabela!==_quoteTabela.tabela)return;
       products.forEach(x=>_catalogo.set(_produtoRotulo(x),x));
       campo.list.innerHTML=products.map(x=>`<option value="${esc(_produtoRotulo(x))}">`).join('');
-    }catch(_){/* a busca é ajuda: a linha aceita descrição e preço digitados */}
+    }catch(e){
+      // Tabela desligada ou excluída com o editor aberto. Fora isso a busca é só ajuda.
+      if(tabela&&e.status===404){loadQuoteTables();dealNotice('Essa tabela de preço não está mais disponível.',true);}
+    }
   },250);
 }
 

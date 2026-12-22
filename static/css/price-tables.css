@@ -1,1 +1,11 @@
-/* Tabelas de preço (aba em Produtos). */
+/* Tabelas de preço (aba em Produtos). Base em styles.css e products.css. */
+.ptab{display:grid;gap:var(--space-3);min-width:0;justify-items:stretch}
+.ptab>.btn-link{justify-self:start}
+.ptab h2,.ptab p{margin:0}
+.ptab-nome{overflow-wrap:anywhere}
+.ptab-tbl td:first-child{white-space:normal;min-width:160px;overflow-wrap:anywhere}
+.ptab-preco{
+  width:128px;height:36px;padding:0 var(--space-2);text-align:right;font:inherit;
+  border:1px solid var(--border-input);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);
+}
+.ptab-preco[aria-invalid="true"]{border-color:var(--err)}

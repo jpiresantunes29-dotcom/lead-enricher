@@ -6,7 +6,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models.database import Member, Tag, contact_tags, deal_tags, get_db
+from models.database import Member, Tag, contact_tags, conversation_tags, deal_tags, get_db
 from routers.deals import membro_atual, travar_organizacao
 from services.entrada import texto
 from services.etiquetas import (
@@ -61,9 +61,10 @@ def _gravar(db: Session) -> None:
         raise HTTPException(status_code=409, detail=REPETIDA)
 
 
-def _em_uso(negocios: int, pessoas: int) -> str:
+def _em_uso(negocios: int, pessoas: int, conversas: int) -> str:
     partes = [f"{n} {um if n == 1 else varios}" for n, um, varios in (
-        (negocios, "negócio", "negócios"), (pessoas, "pessoa", "pessoas")) if n]
+        (negocios, "negócio", "negócios"), (pessoas, "pessoa", "pessoas"),
+        (conversas, "conversa", "conversas")) if n]
     return " e ".join(partes)
 
 
@@ -113,7 +114,7 @@ def excluir(tag_id: int, confirm: bool = Query(False), db: Session = Depends(get
     _so_admin(membro)
     etiqueta = _etiqueta(db, membro, tag_id)
     uso = _em_uso(*(contar_uso(db, ligacao, [tag_id]).get(tag_id, 0)
-                    for ligacao in (deal_tags, contact_tags)))
+                    for ligacao in (deal_tags, contact_tags, conversation_tags)))
     if uso and not confirm:
         raise HTTPException(status_code=409, detail=f"Esta etiqueta está em {uso}.")
     excluir_etiqueta(db, etiqueta)

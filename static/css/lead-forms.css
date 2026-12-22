@@ -1,1 +1,27 @@
-/* Formulários e caixa de leads (#captacao). */
+/* Formulários e caixa de leads (#captacao). Base em styles.css (.deal-*, .panel). */
+
+/* ══════ ABAS ══════ */
+.lf-abas{display:flex;flex-wrap:wrap;gap:var(--space-1);margin:0 0 var(--space-3);border-bottom:1px solid var(--surface-2)}
+.lf-abas [role=tab]{background:none;border:0;border-bottom:2px solid transparent;padding:var(--space-2) var(--space-3);font:inherit;color:var(--text-2);cursor:pointer}
+.lf-abas [aria-selected=true]{color:var(--accent-text);border-bottom-color:var(--accent);font-weight:600}
+#view-captacao :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ══════ LISTAS ══════ */
+.lf-lista{list-style:none;padding:0;margin:0 0 var(--space-3);display:grid;gap:var(--space-3)}
+.lf-item{display:grid;gap:var(--space-2);padding:var(--space-4);min-width:0;overflow-wrap:anywhere}
+.lf-topo{display:flex;align-items:flex-start;gap:var(--space-3)}
+.lf-quem{display:grid;gap:var(--space-1);min-width:0}
+.lf-quem span,.lf-quem small,.lf-item dt{color:var(--text-2)}
+.lf-item dl{margin:var(--space-2) 0 0}
+.lf-item dd{margin:0 0 var(--space-2);white-space:pre-wrap}
+.lf-item .deal-flags{margin:0}
+.lf-item .deal-actions{align-items:center}
+.lf-lote{align-items:center}
+
+/* ══════ EDITOR ══════ */
+.lf-campos{display:grid;gap:var(--space-3);margin:0;min-width:0;border:1px solid var(--border);border-radius:var(--radius-sm);padding:var(--space-3)}
+.lf-campos ol{list-style:none;padding:0;margin:0;display:grid;gap:var(--space-3)}
+.lf-campo{display:grid;gap:var(--space-2);padding-bottom:var(--space-3);border-bottom:1px solid var(--border)}
+.lf-campo-acoes{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3)}
+.lf-campo-acoes .deal-check{margin:0}
+.lf-campo-acoes button:disabled{opacity:.5;cursor:default}
