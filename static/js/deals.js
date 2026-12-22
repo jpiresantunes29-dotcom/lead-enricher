@@ -155,6 +155,16 @@ function dealAlerts(n,stage){
   return sinais.map(([c,t])=>`<span class="deal-flag ${c}">${t}</span>`).join('');
 }
 
+/* Data sem hora: tratada como texto, para o fuso não mudar o dia. */
+const dealDay=s=>s.split('-').reverse().join('/');
+
+function dealForecast(n){
+  if(!n.expected_close)return '';
+  const venceu=n.status==='open'&&n.expected_close<new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
+  const texto=`Previsão: ${dealDay(n.expected_close)}`;
+  return venceu?`<span class="deal-flag atraso">${texto} (vencida)</span>`:`<span>${texto}</span>`;
+}
+
 function dealCard(n,stages){
   const aberto=n.status==='open';
   const data=aberto?`Criado em ${new Date(n.created_at).toLocaleDateString('pt-BR')}`
@@ -167,6 +177,7 @@ function dealCard(n,stages){
       ${n.lead?`<div class="kb-line"><span title="${esc(n.lead.name)}">${esc(n.lead.name)}</span></div>`:''}
       <div class="kb-line"><span title="${esc(n.owner.name)}">Responsável: ${esc(n.owner.name)}</span></div>
       <div class="kb-line"><span>${data}</span></div>
+      ${n.expected_close?`<div class="kb-line">${dealForecast(n)}</div>`:''}
       ${n.lost_reason?`<div class="kb-line"><span title="${esc(n.lost_reason)}">Motivo: ${esc(n.lost_reason)}</span></div>`:''}
     </div>
     <div class="deal-flags">${dealAlerts(n,stages.find(s=>s.id===n.stage_id))}</div>
@@ -372,6 +383,8 @@ function dealEventText(ev){
   if(d.title)partes.push(`nome de “${d.title[0]}” para “${d.title[1]}”`);
   if(d.value_cents)partes.push(`valor de ${dealMoney(d.value_cents[0])} para ${dealMoney(d.value_cents[1])}`);
   if(d.owner)partes.push(`o responsável de ${d.owner[0]} para ${d.owner[1]}`);
+  if(d.expected_close){const[a,b]=d.expected_close.map(v=>v?dealDay(v):'sem data');partes.push(`a previsão de ${a} para ${b}`);}
+  if(d.source){const[a,b]=d.source.map(v=>v?`“${v}”`:'não informada');partes.push(`a origem de ${a} para ${b}`);}
   if(d.custom?.length)partes.push(d.custom.join(', '));
   if(d.contact_id)partes.push(d.contact_id[1]?'a pessoa de contato':'o negócio, retirando a pessoa de contato');
   return 'Alterou '+(partes.join(' e ')||'o negócio');
@@ -486,6 +499,8 @@ function renderDeal(){
       <header><h2>${esc(n.title)}</h2><div class="deal-value">${dealMoney(n.value_cents)}</div></header>
       ${n.lead?`<p>Empresa: <button type="button" class="btn-link" onclick="loadLeadIntoView(${n.lead.id})">${esc(n.lead.name)}</button></p>`:'<p class="deal-muted">Sem empresa vinculada</p>'}
       ${n.contact?`<p>Pessoa: <a class="btn-link" href="#contato-${n.contact.id}">${esc(n.contact.name)}</a>${n.contact.phone?`, ${esc(contactPhone(n.contact.phone))}`:''}</p>`:''}
+      ${n.expected_close?`<p>${dealForecast(n)}</p>`:''}
+      ${n.source?`<p>Origem: ${esc(n.source)}</p>`:''}
       ${ownerAndTags('deal')}
       ${situacao}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
@@ -557,6 +572,9 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
         value="${esc(n?n.title:lead?lead.name:'')}" placeholder="Ex.: Plano anual"></label>
       <label>Valor (R$)<input name="value" inputmode="decimal" placeholder="0,00"
         value="${n?(n.value_cents/100).toLocaleString('pt-BR',{minimumFractionDigits:2}):''}"></label>
+      <label>Previsão de fechamento<input type="date" name="expected_close" min="1900-01-01" max="2200-12-31"
+        value="${esc(n?.expected_close||'')}"></label>
+      ${catalogField('source',{name:'source',label:'Origem do negócio',placeholder:'Ex.: indicação, feira, site',vazio:'Não informada',value:n?.source||''})}
       ${n?'':lead?`<p>Empresa: <strong>${esc(lead.name)}</strong></p>`
         :`<div>${companyField(contact?.lead)}${newRecord('new_company','Cadastrar empresa nova','lead',[
           ['name','Nome da empresa','maxlength="200"'],['domain','Site (opcional)','maxlength="300" placeholder="empresa.com.br"']])}</div>`}
@@ -567,16 +585,19 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
       const title=form.elements.title.value.trim(),cents=parseMoney(form.elements.value.value);
       if(!title)throw _campoInvalido('title','Dê um nome ao negócio.');
       if(cents===null)throw _campoInvalido('value','Valor inválido. Use o formato 2.500,00.');
+      const previsao=form.elements.expected_close;
+      if(!previsao.validity.valid)throw _campoInvalido('expected_close','Data inválida.');
+      const expected_close=previsao.value,source=form.elements.source.value.trim();
       const new_company=readNewRecord(form,'new_company'),new_contact=readNewRecord(form,'new_contact');
       const contact_id=new_contact?null:chosenPerson(form),custom=readCustomFields(form);
       if(n){
-        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,contact_id,custom});
+        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,contact_id,expected_close,source,custom});
         await loadDeal(n.id,true);
         return;
       }
       const allow_duplicate=!!form.elements.allow?.checked;
       const lead_id=lead?lead.id:new_company?null:Number(form.elements.lead.value)||null;
-      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,new_company,new_contact,allow_duplicate,custom,
+      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,new_company,new_contact,allow_duplicate,custom,expected_close,source,
         stage_id:stageId||(!lead&&!contact&&_board?_board.pipeline.stages[0].id:null)});
       if(lead||contact||_deal||location.hash!=='#negocios'){nav('negocio-'+novo.id);return;}
       _dealStatus='open';

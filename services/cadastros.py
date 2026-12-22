@@ -31,7 +31,7 @@ PADROES = {
 #: Valores que o próprio sistema grava: valem mesmo fora da lista.
 DO_SISTEMA = {"lost_reason": (), "source": ("manual", "Importação")}
 #: Onde cada lista é usada, e o nome do campo na tela e na rota.
-COLUNAS = {"lost_reason": Deal.lost_reason, "source": Contact.source}
+COLUNAS = {"lost_reason": (Deal.lost_reason,), "source": (Contact.source, Deal.source)}
 CAMPOS = {"lost_reason": "reason", "source": "source"}
 NOMES = {"lost_reason": "motivos de perda", "source": "origens"}
 
@@ -54,11 +54,11 @@ def opcoes(db: Session, org_id: str, tipo: str) -> List[str]:
 
 def uso_dos_nomes(db: Session, org_id: str, tipo: str) -> Dict[str, int]:
     """Registros por nome, juntando as grafias que só mudam em acento e maiúscula."""
-    coluna = COLUNAS[tipo]
     uso = Counter()
-    for nome, qtd in (db.query(coluna, func.count()).filter(
-            coluna.class_.org_id == org_id, coluna.isnot(None)).group_by(coluna)):
-        uso[nome_comparavel(nome)] += qtd
+    for coluna in COLUNAS[tipo]:
+        for nome, qtd in (db.query(coluna, func.count()).filter(
+                coluna.class_.org_id == org_id, coluna.isnot(None)).group_by(coluna)):
+            uso[nome_comparavel(nome)] += qtd
     return uso
 
 
@@ -98,13 +98,14 @@ def personalizar(db: Session, org_id: str, tipo: str) -> List[CatalogItem]:
     gravados = itens(db, org_id, tipo)
     if gravados:
         return gravados
-    coluna = COLUNAS[tipo]
-    repetidos = [nome for nome, _ in (
-        db.query(coluna, func.count()).filter(
-            coluna.class_.org_id == org_id, coluna.isnot(None),
-            func.length(coluna) <= TAMANHO_DO_NOME)
-        .group_by(coluna).having(func.count() > 1)
-        .order_by(func.count().desc(), coluna).limit(LIMITE_DE_APROVEITADOS))]
+    usos = Counter()
+    for coluna in COLUNAS[tipo]:
+        for nome, qtd in (db.query(coluna, func.count()).filter(
+                coluna.class_.org_id == org_id, coluna.isnot(None),
+                func.length(coluna) <= TAMANHO_DO_NOME).group_by(coluna)):
+            usos[nome] += qtd
+    repetidos = [nome for nome, qtd in sorted(usos.items(), key=lambda u: (-u[1], u[0]))
+                 if qtd > 1][:LIMITE_DE_APROVEITADOS]
     vistos = {nome_comparavel(nome) for nome in DO_SISTEMA[tipo]} | {""}
     for nome in (*PADROES[tipo], *repetidos):
         if (chave := nome_comparavel(nome)) not in vistos:
@@ -117,15 +118,15 @@ def personalizar(db: Session, org_id: str, tipo: str) -> List[CatalogItem]:
 
 
 def _trocar_nos_registros(db: Session, item: CatalogItem, novo: str) -> None:
-    coluna = COLUNAS[item.kind]
-    modelo = coluna.class_
-    antigos = [nome for (nome,) in db.query(coluna).filter(
-        modelo.org_id == item.org_id, coluna.isnot(None)).distinct()
-        if nome != novo and nome_comparavel(nome) == nome_comparavel(item.name)]
-    if antigos:
-        # `updated_at` fica como está: renomear não é mexer no negócio.
-        db.query(modelo).filter(modelo.org_id == item.org_id, coluna.in_(antigos)).update(
-            {coluna: novo, modelo.updated_at: modelo.updated_at}, synchronize_session=False)
+    for coluna in COLUNAS[item.kind]:
+        modelo = coluna.class_
+        antigos = [nome for (nome,) in db.query(coluna).filter(
+            modelo.org_id == item.org_id, coluna.isnot(None)).distinct()
+            if nome != novo and nome_comparavel(nome) == nome_comparavel(item.name)]
+        if antigos:
+            # `updated_at` fica como está: renomear não é mexer no registro.
+            db.query(modelo).filter(modelo.org_id == item.org_id, coluna.in_(antigos)).update(
+                {coluna: novo, modelo.updated_at: modelo.updated_at}, synchronize_session=False)
 
 
 def renomear(db: Session, item: CatalogItem, novo: str) -> None:

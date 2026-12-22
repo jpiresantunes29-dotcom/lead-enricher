@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import (
-    Float, String, and_, case, cast, exists, false, func, not_, or_, select, true,
+    Date, Float, String, and_, case, cast, exists, false, func, not_, or_, select, true,
 )
 from sqlalchemy.orm import Query, Session, aliased
 
@@ -196,6 +196,8 @@ def campos_da_entidade(entidade: str, membro: Member, db: Session) -> dict[str, 
                   opcoes=[_opcao(i, nome, group=funil) for i, nome, _, funil in etapas]),
             Campo("status", "Situação", "choice", Deal.status, pode_vazio=False, opcoes=SITUACOES),
             Campo("value", "Valor", "money", Deal.value_cents, pode_vazio=False),
+            Campo("expected_close", "Previsão de fechamento", "date", Deal.expected_close),
+            Campo("source", "Origem do negócio", "text", Deal.source, sugestoes=origens),
             Campo("person_source", "Origem da pessoa", "text", _da_pessoa("source"),
                   sugestoes=origens),
             Campo("lost_reason", "Motivo de perda", "text", Deal.lost_reason,
@@ -319,6 +321,8 @@ def _ler_valor(campo: Campo, op: str, valor):
 # ── Condição ─────────────────────────────────────────────────────────────────
 def _limite(campo: Campo, dia: date):
     """Começo do dia em Brasília, no formato em que o campo é guardado."""
+    if isinstance(campo.coluna.type, Date):
+        return dia
     if campo.so_dia:
         return dia.isoformat()
     return datetime.combine(dia, time.min, FUSO).astimezone(UTC)

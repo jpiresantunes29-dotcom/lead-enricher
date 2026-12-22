@@ -1,4 +1,4 @@
-"""Relatórios de vendas: resultado do período, funil atual e exportação dos encerrados."""
+"""Relatórios: vendas, atividades, equipe e orçamentos, cada um com exportação em CSV."""
 import csv
 import io
 import unicodedata
@@ -10,10 +10,12 @@ from sqlalchemy import and_, case, exists, func, literal, or_
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from models.database import (
-    Activity, Contact, Deal, DealEvent, Lead, Member, Pipeline, Stage, get_db, utcnow,
+    Activity, Contact, Deal, DealEvent, Lead, Member, Pipeline, Quote, QuoteItem, Stage,
+    get_db, utcnow,
 )
 from routers.deals import _funil, membro_atual
 from services.cadence import TZ
+from services.equipe import membros_da_organizacao, nome_do_membro
 from services.exporter import _sanitize
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
@@ -22,6 +24,10 @@ PERIODO_PADRAO = 90
 PERIODO_MAXIMO = 731
 LIMITE_DO_CSV = 5000
 LIMITE_DE_MOTIVOS = 15
+LIMITE_DE_PRODUTOS = 10
+SITUACOES = {"draft": "Rascunho", "sent": "Enviado", "approved": "Aprovado",
+             "rejected": "Recusado"}
+TIPOS = {"call": "Ligações", "email": "E-mails", "meeting": "Reuniões", "task": "Tarefas"}
 
 
 # ── Período ──────────────────────────────────────────────────────────────────
@@ -227,6 +233,117 @@ def _atividades(db: Session, membro: Member, ids: list, periodo: Periodo,
     return [{"type": tipo, "count": qtd} for tipo, qtd in sorted(linhas, key=lambda l: -l[1])]
 
 
+# ── Atividades, equipe e orçamentos ──────────────────────────────────────────
+def _quantos(*condicoes):
+    return func.sum(case((and_(*condicoes), 1), else_=0))
+
+
+def _visiveis(db: Session, membro: Member) -> list:
+    """Vendedor só enxerga a própria linha; o administrador vê a equipe toda."""
+    todos = membros_da_organizacao(db, membro.org_id, so_ativos=False)
+    return todos if membro.role == "admin" else [m for m in todos if m.user_id == membro.user_id]
+
+
+def _linhas_de_atividade(db: Session, membro: Member, periodo: Periodo) -> list:
+    """(pessoa, tipo, criadas, concluídas, atrasadas), sem notas."""
+    da_organizacao = or_(
+        Activity.deal_id.in_(db.query(Deal.id).filter(Deal.org_id == membro.org_id)
+                             .scalar_subquery()),
+        and_(Activity.deal_id.is_(None), Activity.user_id.in_(
+            db.query(Member.user_id).filter(Member.org_id == membro.org_id).scalar_subquery())))
+    criada = periodo.contem(Activity.created_at)
+    concluida = periodo.contem(Activity.completed_at)
+    atrasada = and_(Activity.completed_at.is_(None), periodo.contem(Activity.due_at),
+                    Activity.due_at < utcnow())
+    return (db.query(Activity.user_id, Activity.type, _quantos(criada), _quantos(concluida),
+                     _quantos(atrasada))
+            .filter(da_organizacao, Activity.type != "note", or_(criada, concluida, atrasada))
+            .group_by(Activity.user_id, Activity.type).all())
+
+
+def _atividades_do_periodo(db: Session, membro: Member, periodo: Periodo) -> dict:
+    chaves = ("created", "completed", "overdue")
+    totais, tipos, pessoas = dict.fromkeys(chaves, 0), {}, {}
+    for usuario, tipo, *numeros in _linhas_de_atividade(db, membro, periodo):
+        alvos = (totais, tipos.setdefault(tipo, dict.fromkeys(chaves, 0)),
+                 pessoas.setdefault(usuario, dict.fromkeys(chaves, 0)))
+        for chave, numero in zip(chaves, numeros):
+            for alvo in alvos:
+                alvo[chave] += int(numero or 0)
+
+    def ordem(item):
+        return (-item["completed"], -item["created"], item.get("name") or item.get("type"))
+
+    return {
+        "start": periodo.inicio, "end": periodo.fim, "totals": totais,
+        "types": sorted(({"type": t, **n} for t, n in tipos.items()), key=ordem),
+        "people": sorted(({"name": nome_do_membro(m), "active": m.active, **pessoas[m.user_id]}
+                          for m in _visiveis(db, membro) if m.user_id in pessoas), key=ordem),
+    }
+
+
+def _equipe(db: Session, membro: Member, periodo: Periodo) -> dict:
+    aberto = Deal.status == "open"
+    ganho = and_(Deal.status == "won", periodo.contem(Deal.closed_at))
+    perdido = and_(Deal.status == "lost", periodo.contem(Deal.closed_at))
+    valor = lambda condicao: func.sum(case((condicao, Deal.value_cents), else_=0))  # noqa: E731
+    negocios = {
+        dono: [int(n or 0) for n in numeros] for dono, *numeros in db.query(
+            Deal.owner_id, _quantos(aberto), valor(aberto), _quantos(ganho), valor(ganho),
+            _quantos(perdido), valor(perdido),
+        ).filter(Deal.org_id == membro.org_id).group_by(Deal.owner_id)
+    }
+    concluidas = {}
+    for usuario, _, _, feitas, _ in _linhas_de_atividade(db, membro, periodo):
+        concluidas[usuario] = concluidas.get(usuario, 0) + int(feitas or 0)
+
+    linhas = []
+    for m in _visiveis(db, membro):
+        abertos, v_aberto, ganhos, v_ganho, perdidos, v_perdido = negocios.get(m.user_id, [0] * 6)
+        feitas = concluidas.get(m.user_id, 0)
+        if not (m.active or abertos or ganhos or perdidos or feitas):
+            continue
+        linhas.append({
+            "name": nome_do_membro(m), "active": m.active,
+            "open": {"count": abertos, "value_cents": v_aberto},
+            "won": {"count": ganhos, "value_cents": v_ganho},
+            "lost": {"count": perdidos, "value_cents": v_perdido},
+            "win_rate": ganhos / (ganhos + perdidos) if ganhos + perdidos else None,
+            "completed": feitas,
+        })
+    linhas.sort(key=lambda l: (-l["won"]["value_cents"], -l["open"]["value_cents"], l["name"]))
+    return {"start": periodo.inicio, "end": periodo.fim, "people": linhas}
+
+
+def _orcamentos(db: Session, membro: Member, periodo: Periodo) -> dict:
+    do_periodo = (Quote.org_id == membro.org_id, periodo.contem(Quote.created_at))
+    situacoes = {s: _soma() for s in SITUACOES}
+    for situacao, qtd, soma in db.query(
+        Quote.status, func.count(Quote.id), func.sum(Quote.total_cents)
+    ).filter(*do_periodo).group_by(Quote.status):
+        situacoes[situacao] = {"count": qtd, "value_cents": int(soma or 0)}
+
+    avulso = case((QuoteItem.product_id.is_(None), QuoteItem.description))
+    # Multiplicar por 0,01 evita a divisão inteira do SQLite; o centavo fecha por linha.
+    valor = func.sum(func.round(QuoteItem.quantity * QuoteItem.unit_cents
+                                * (100 - QuoteItem.discount_pct) * 0.01))
+    produtos = (db.query(func.max(QuoteItem.description), func.sum(QuoteItem.quantity), valor)
+                .join(Quote, Quote.id == QuoteItem.quote_id)
+                .filter(*do_periodo, Quote.status == "approved")
+                .group_by(QuoteItem.product_id, avulso)
+                .order_by(valor.desc(), func.max(QuoteItem.description))
+                .limit(LIMITE_DE_PRODUTOS).all())
+    aprovados, recusados = situacoes["approved"]["count"], situacoes["rejected"]["count"]
+    return {
+        "start": periodo.inicio, "end": periodo.fim,
+        "total": {chave: sum(s[chave] for s in situacoes.values()) for chave in _soma()},
+        "statuses": [{"status": s, **n} for s, n in situacoes.items()],
+        "approval_rate": aprovados / (aprovados + recusados) if aprovados + recusados else None,
+        "products": [{"name": nome, "quantity": float(qtd), "value_cents": int(soma)}
+                     for nome, qtd, soma in produtos],
+    }
+
+
 # ── Rotas ────────────────────────────────────────────────────────────────────
 @router.get("/sales")
 def vendas(periodo: Periodo = Depends(), pipeline_id: Optional[int] = Query(None),
@@ -248,6 +365,80 @@ def _data(valor: datetime) -> str:
     if valor.tzinfo is None:
         valor = valor.replace(tzinfo=UTC)
     return valor.astimezone(TZ).strftime("%d/%m/%Y")
+
+
+@router.get("/activities")
+def atividades(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+               membro: Member = Depends(membro_atual)):
+    return _atividades_do_periodo(db, membro, periodo)
+
+
+@router.get("/team")
+def equipe(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+           membro: Member = Depends(membro_atual)):
+    return _equipe(db, membro, periodo)
+
+
+@router.get("/quotes")
+def orcamentos(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+               membro: Member = Depends(membro_atual)):
+    return _orcamentos(db, membro, periodo)
+
+
+def _reais(centavos: int) -> str:
+    return f"{centavos // 100},{centavos % 100:02d}"
+
+
+def _arquivo(nome: str, periodo: Periodo, linhas: list, cabecalhos: Optional[dict] = None):
+    saida = io.StringIO()
+    csv.writer(saida, delimiter=";").writerows(
+        [_sanitize(c) if isinstance(c, str) else c for c in linha] for linha in linhas)
+    return Response(
+        saida.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition":
+                 f'attachment; filename="{nome}_{periodo.inicio}_{periodo.fim}.csv"',
+                 **(cabecalhos or {})})
+
+
+def _pessoa(p: dict) -> str:
+    return _sanitize(p["name"]) + ("" if p["active"] else " (desativado)")
+
+
+@router.get("/activities.csv")
+def atividades_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+                   membro: Member = Depends(membro_atual)):
+    d = _atividades_do_periodo(db, membro, periodo)
+    grupos = [("Tipo", TIPOS.get(t["type"], t["type"]), t) for t in d["types"]]
+    grupos += [("Pessoa", _pessoa(p), p) for p in d["people"]]
+    return _arquivo("atividades", periodo, [["Grupo", "Nome", "Criadas", "Concluídas", "Atrasadas"]]
+                    + [[g, n, x["created"], x["completed"], x["overdue"]] for g, n, x in grupos])
+
+
+@router.get("/team.csv")
+def equipe_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+               membro: Member = Depends(membro_atual)):
+    linhas = [["Responsável", "Abertos", "Valor aberto (R$)", "Ganhos", "Valor ganho (R$)",
+               "Perdidos", "Valor perdido (R$)", "Taxa de ganho (%)", "Atividades concluídas"]]
+    for p in _equipe(db, membro, periodo)["people"]:
+        taxa = p["win_rate"]
+        linhas.append([
+            _pessoa(p),
+            *(v for k in ("open", "won", "lost")
+              for v in (p[k]["count"], _reais(p[k]["value_cents"]))),
+            "" if taxa is None else f"{taxa * 100:.1f}".replace(".", ","), p["completed"]])
+    return _arquivo("equipe", periodo, linhas)
+
+
+@router.get("/quotes.csv")
+def orcamentos_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
+                   membro: Member = Depends(membro_atual)):
+    d = _orcamentos(db, membro, periodo)
+    linhas = [["Grupo", "Nome", "Quantidade", "Valor (R$)"]]
+    linhas += [["Situação", SITUACOES[s["status"]], s["count"], _reais(s["value_cents"])]
+               for s in d["statuses"]]
+    linhas += [["Produto aprovado", p["name"], f'{p["quantity"]:g}'.replace(".", ","),
+                _reais(p["value_cents"])] for p in d["products"]]
+    return _arquivo("orcamentos", periodo, linhas)
 
 
 @router.get("/sales.csv")

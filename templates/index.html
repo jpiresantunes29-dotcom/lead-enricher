@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/css/contacts.css?v=1">
 <link rel="stylesheet" href="/static/css/tags.css?v=1">
 <link rel="stylesheet" href="/static/css/team.css?v=1">
-<link rel="stylesheet" href="/static/css/reports.css?v=1">
+<link rel="stylesheet" href="/static/css/reports.css?v=2">
 <link rel="stylesheet" href="/static/css/products.css?v=1">
 <link rel="stylesheet" href="/static/css/filters.css?v=1">
 <link rel="stylesheet" href="/static/css/custom-fields.css?v=1">
@@ -477,9 +477,10 @@
     <div class="auth-logo">
       <span class="auth-logo-name">LeadEnricher</span>
     </div>
-    <h3 class="auth-heading">Entrar</h3>
-    <p class="auth-sub">Sem senha e sem cartão.</p>
-    <p class="auth-msg" id="auth-msg" style="display:none"></p>
+    <h3 class="auth-heading" id="auth-titulo">Entrar</h3>
+    <p class="auth-sub" id="auth-sub">Sem cartão.</p>
+    <p class="auth-msg" id="auth-msg" role="alert" style="display:none"></p>
+    <div id="auth-provedores">
     <div class="auth-oauth-grid">
       <button class="auth-oauth-btn" data-prov="google" onclick="signInWithGoogle()">
         <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
@@ -498,6 +499,29 @@
         Apple
       </button>
     </div>
+    <div class="auth-divider"><span class="auth-divider-line"></span><span class="auth-divider-txt">ou com e-mail</span><span class="auth-divider-line"></span></div>
+    </div>
+    <form id="auth-form" onsubmit="Conta.enviar(event)" novalidate>
+      <div class="auth-email-field" id="auth-campo-nome" style="display:none">
+        <label for="auth-nome">Nome</label>
+        <input class="auth-email-input" id="auth-nome" type="text" autocomplete="name" maxlength="80">
+      </div>
+      <div class="auth-email-field" id="auth-campo-email">
+        <label for="auth-email">E-mail</label>
+        <input class="auth-email-input" id="auth-email" type="email" autocomplete="email" maxlength="254">
+      </div>
+      <div class="auth-email-field" id="auth-campo-senha">
+        <label for="auth-senha">Senha</label>
+        <input class="auth-email-input" id="auth-senha" type="password" autocomplete="current-password" maxlength="72">
+        <button type="button" class="btn-outline" id="auth-ver" aria-pressed="false" onclick="Conta.verSenha(this.getAttribute('aria-pressed')!=='true')">Mostrar senha</button>
+      </div>
+      <button type="submit" class="auth-magic-btn" id="auth-enviar">Entrar</button>
+    </form>
+    <div class="deal-actions">
+      <button type="button" class="btn-outline" id="auth-ir-esqueci" onclick="Conta.ir('esqueci')">Esqueci a senha</button>
+      <button type="button" class="btn-outline" id="auth-ir-criar" onclick="Conta.ir('criar')">Criar conta</button>
+      <button type="button" class="btn-outline" id="auth-ir-entrar" style="display:none" onclick="Conta.ir('entrar')">Voltar para entrar</button>
+    </div>
   </div>
 </div>
 
@@ -506,11 +530,12 @@
    de sessão de todo mundo que abre o app. #}
 <script src="/static/vendor/supabase.js?v=2.112.0"></script>
 <script src="/static/js/theme.js?v=1"></script>
-<script src="/static/js/app.js?v=54"></script>
+<script src="/static/js/auth.js?v=1"></script>
+<script src="/static/js/app.js?v=55"></script>
 {# Grade da planilha: vive em arquivo próprio porque é o único trecho do app
    com edição célula a célula e teclado próprio. #}
 <script src="/static/js/sheet.js?v=25"></script>
-<script src="/static/js/deals.js?v=7"></script>
+<script src="/static/js/deals.js?v=8"></script>
 <script src="/static/js/contacts.js?v=5"></script>
 <script src="/static/js/tags.js?v=1"></script>
 <script src="/static/js/team.js?v=1"></script>
@@ -518,8 +543,8 @@
 <script src="/static/js/activities.js?v=2"></script>
 <script src="/static/js/products.js?v=1"></script>
 <script src="/static/js/custom-fields.js?v=1"></script>
-<script src="/static/js/catalog.js?v=1"></script>
-<script src="/static/js/reports.js?v=1"></script>
+<script src="/static/js/catalog.js?v=2"></script>
+<script src="/static/js/reports.js?v=2"></script>
 <script src="/static/js/shell.js?v=3"></script>
 </body>
 </html>

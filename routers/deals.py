@@ -1,9 +1,11 @@
 """Funil de negócios: funis e etapas, quadro, negócio, notas e tarefas."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator, AwareDatetime, BaseModel, BeforeValidator, Field, model_validator,
+)
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query as Consulta, Session, joinedload, selectinload
@@ -43,6 +45,23 @@ Centavos = Annotated[int, Field(ge=0, le=VALOR_MAXIMO)]
 Usuario = Annotated[str, Field(min_length=1, max_length=36), AfterValidator(sem_nulo)]
 
 
+def _dia(valor):
+    """Só "AAAA-MM-DD": o pydantic aceitaria também número e data com hora."""
+    if valor in (None, ""):
+        return None
+    if not isinstance(valor, str) or len(valor) != 10:
+        raise ValueError("informe uma data")
+    dia = date.fromisoformat(valor)
+    if not 1900 <= dia.year <= 2200:
+        raise ValueError("data fora do intervalo aceito")
+    return dia
+
+
+Previsao = Annotated[Optional[date], BeforeValidator(_dia)]
+Origem = Annotated[str, Field(max_length=60), AfterValidator(sem_nulo),
+                   AfterValidator(lambda v: " ".join(v.split()) or None)]
+
+
 class StageIn(BaseModel):
     id: Optional[int] = None
     name: Nome
@@ -72,6 +91,8 @@ class DealCreate(BaseModel):
     contact_id: Optional[int] = None
     new_company: Optional[NovaEmpresa] = None
     new_contact: Optional[DadosDoContato] = None
+    expected_close: Previsao = None
+    source: Optional[Origem] = None
     custom: Optional[Valores] = None
     allow_duplicate: bool = False
 
@@ -86,6 +107,8 @@ class DealUpdate(BaseModel):
     title: Optional[Titulo] = None
     value_cents: Optional[Centavos] = None
     contact_id: Optional[int] = None
+    expected_close: Previsao = None
+    source: Optional[Origem] = None
     custom: Optional[Valores] = None
 
 
@@ -327,6 +350,7 @@ def _saida(db: Session, n: Deal, proxima: Optional[datetime] = None,
     return {
         "id": n.id, "title": n.title, "value_cents": n.value_cents, "currency": n.currency,
         "status": n.status, "stage_id": n.stage_id, "lost_reason": n.lost_reason,
+        "expected_close": n.expected_close, "source": n.source,
         "created_at": utc_na_saida(n.created_at), "closed_at": utc_na_saida(n.closed_at),
         "stage_since": utc_na_saida(n.stage_since), "next_due_at": utc_na_saida(proxima),
         "lead": {"id": n.lead.id, "name": n.lead.company_name or n.lead.domain,
@@ -611,6 +635,7 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
     if body.new_contact and esta_bloqueado(db, body.new_contact.email, body.new_contact.phone):
         raise HTTPException(status_code=422, detail=AVISO_BLOQUEIO)
     custom = validar_campos(db, membro.org_id, "deal", body.custom)
+    origem = validar_opcao(db, membro.org_id, "source", body.source) if body.source else None
     if body.new_contact:
         body.new_contact.source = validar_opcao(
             db, membro.org_id, "source", body.new_contact.source)
@@ -632,7 +657,8 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
         contact_id = pessoa.id
     negocio = Deal(org_id=membro.org_id, owner_id=membro.user_id, stage_id=etapa.id,
                    lead_id=lead_id, contact_id=contact_id, title=body.title,
-                   value_cents=body.value_cents, custom=custom)
+                   value_cents=body.value_cents, custom=custom,
+                   expected_close=body.expected_close, source=origem)
     db.add(negocio)
     db.flush()
     _registrar(db, negocio, membro, "created", stage=etapa.name)
@@ -675,6 +701,17 @@ def editar(deal_id: int, body: DealUpdate, db: Session = Depends(get_db),
         _exigir_contato(db, membro, body.contact_id)
         mudou["contact_id"] = [negocio.contact_id, body.contact_id]
         negocio.contact_id = body.contact_id
+    if ("expected_close" in body.model_fields_set
+            and body.expected_close != negocio.expected_close):
+        mudou["expected_close"] = [d.isoformat() if d else None
+                                   for d in (negocio.expected_close, body.expected_close)]
+        negocio.expected_close = body.expected_close
+    if "source" in body.model_fields_set:
+        origem = body.source and validar_opcao(
+            db, membro.org_id, "source", body.source, negocio.source)
+        if origem != negocio.source:
+            mudou["source"] = [negocio.source, origem]
+            negocio.source = origem
     antes = negocio.custom or {}
     custom = validar_campos(db, membro.org_id, "deal", body.custom, antes)
     if custom != antes:

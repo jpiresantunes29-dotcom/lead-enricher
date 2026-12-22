@@ -4,7 +4,7 @@
 
 const CATALOG_KIND={
   lost_reason:{nome:'Motivos de perda',novo:'Novo motivo',usos:['negócio','negócios'],exemplo:'Ex.: Prazo de entrega'},
-  source:{nome:'Origens',novo:'Nova origem',usos:['pessoa','pessoas'],exemplo:'Ex.: Evento parceiro'},
+  source:{nome:'Origens',novo:'Nova origem',usos:['registro','registros'],exemplo:'Ex.: Evento parceiro'},
 };
 
 const catalogApi=(path='',method,body)=>funnelApi('/api/catalog/'+path,method,body);

@@ -1,4 +1,9 @@
-/* Relatórios de vendas: números do topo, cartões e barras. */
+/* Relatórios: abas, números do topo, cartões e barras. */
+
+/* ══════ ABAS ══════ */
+.rel-abas{display:flex;flex-wrap:wrap;gap:var(--space-1);margin:0 0 var(--space-3);border-bottom:1px solid var(--surface-2)}
+.rel-abas [role=tab]{background:none;border:0;border-bottom:2px solid transparent;padding:var(--space-2) var(--space-3);font:inherit;color:var(--text-2);cursor:pointer}
+.rel-abas [aria-selected=true]{color:var(--accent-text);border-bottom-color:var(--accent);font-weight:600}
 
 /* ══════ FILTROS ══════ */
 .rel-exportar{margin-left:auto}
@@ -34,7 +39,8 @@
 /* ══════ TABELA ══════ */
 .rel-tabela{margin-top:var(--space-4)}
 .rel-tabela summary{cursor:pointer;color:var(--accent-text);font-size:12.5px;font-weight:600}
-.rel-tabela .lead-tbl tbody th{font-weight:600;color:var(--text);text-align:left;white-space:normal;min-width:110px}
+.rel-tabela .tbl-scroll{position:relative}
+.rel-tabela .lead-tbl tbody th{overflow-wrap:anywhere;font-weight:600;color:var(--text);text-align:left;white-space:normal;min-width:110px}
 
 @media (max-width:860px){
   .rel-grade{grid-template-columns:minmax(0,1fr)}
