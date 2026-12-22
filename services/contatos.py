@@ -1,12 +1,15 @@
-"""Contatos (pessoas): validação dos dados e aviso de duplicado."""
+"""Contatos (pessoas): validação, bloqueio por LGPD, cadastro e aviso de duplicado."""
 import re
 import unicodedata
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session
 
-from models.database import Contact
+from models.database import Contact, Member
+from services.entrada import texto
+from services.people import optout
 from services.phone_normalizer import normalize_input
 
 _EMAIL = re.compile(
@@ -41,6 +44,44 @@ def validar_telefone(valor: str) -> str:
     return numero["e164"]
 
 
+def opcional(limpar):
+    return AfterValidator(lambda v: limpar(v.strip()) if v and v.strip() else None)
+
+
+# ── Cadastro ─────────────────────────────────────────────────────────────────
+Nome = Annotated[str, Field(max_length=200), AfterValidator(texto)]
+Origem = Annotated[str, Field(max_length=60), AfterValidator(texto)]
+BaseLegal = Literal["consent", "legitimate_interest"]
+Email = Annotated[Optional[str], Field(max_length=254), opcional(validar_email)]
+Telefone = Annotated[Optional[str], Field(max_length=40), opcional(validar_telefone)]
+Cpf = Annotated[Optional[str], Field(max_length=20), opcional(validar_cpf)]
+Cargo = Annotated[Optional[str], Field(max_length=120), opcional(texto)]
+
+
+class DadosDoContato(BaseModel):
+    name: Nome
+    email: Email = None
+    phone: Telefone = None
+    cpf: Cpf = None
+    job_title: Cargo = None
+    source: Origem = "manual"
+    legal_basis: BaseLegal = "legitimate_interest"
+
+
+AVISO_BLOQUEIO = "Este e-mail ou telefone está bloqueado por um pedido de remoção."
+
+
+def esta_bloqueado(db: Session, email: Optional[str], phone: Optional[str]) -> bool:
+    return bool((email and optout.is_blocked(db, "email", email))
+                or (phone and optout.is_blocked(db, "phone", phone)))
+
+
+def novo_contato(membro: Member, dados: DadosDoContato, lead_id: Optional[int]) -> Contact:
+    campos = dados.model_dump(include=set(DadosDoContato.model_fields))
+    return Contact(org_id=membro.org_id, owner_id=membro.user_id, lead_id=lead_id,
+                   phone_e164=campos.pop("phone"), **campos)
+
+
 # ── Duplicado ────────────────────────────────────────────────────────────────
 def _digitos(valor):
     return "".join(c for c in (valor or "") if c.isdigit())
@@ -57,23 +98,24 @@ def _telefone(valor):
     return numero
 
 
-def _nome(valor):
+def nome_comparavel(valor):
     sem_acento = unicodedata.normalize("NFKD", _texto(valor))
     return "".join(c for c in sem_acento if not unicodedata.combining(c))
 
 
-def mesmo_contato(novo: dict, existente: dict) -> bool:
+def chaves_de_duplicado(dados: dict) -> set:
+    """Dois cadastros são parecidos quando têm ao menos uma chave em comum."""
     chaves = (
         ("cpf", _digitos),
         ("email", _texto),
         ("phone", _telefone),
-        ("name", _nome),
+        ("name", nome_comparavel),
     )
-    for campo, limpar in chaves:
-        valor = limpar(novo.get(campo))
-        if valor and valor == limpar(existente.get(campo)):
-            return True
-    return False
+    return {(campo, valor) for campo, limpar in chaves if (valor := limpar(dados.get(campo)))}
+
+
+def mesmo_contato(novo: dict, existente: dict) -> bool:
+    return bool(chaves_de_duplicado(novo) & chaves_de_duplicado(existente))
 
 
 def buscar_duplicado(db: Session, org_id: str, novo: dict) -> Optional[Row]:
