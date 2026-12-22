@@ -20,6 +20,10 @@ from middleware.auth import (
     verificacao_por_jwks,
 )
 from middleware.limites import LimitePadrao, limiter
+from routers import (
+    message_templates, quote_links, price_tables, booking, notifications,
+    stage_tasks, lead_forms, conversation_team, cnpj, crm_match,
+)
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
 from routers import contacts as contacts_router
@@ -256,6 +260,16 @@ app.include_router(products_router.router)
 app.include_router(custom_fields_router.router)
 app.include_router(catalog_router.router)
 app.include_router(quotes_router.router)
+app.include_router(message_templates.router)
+app.include_router(quote_links.router)
+app.include_router(price_tables.router)
+app.include_router(booking.router)
+app.include_router(notifications.router)
+app.include_router(stage_tasks.router)
+app.include_router(lead_forms.router)
+app.include_router(conversation_team.router)
+app.include_router(cnpj.router)
+app.include_router(crm_match.router)
 app.include_router(reports_router.router)
 app.include_router(dashboard.router)
 app.include_router(integrations.router)

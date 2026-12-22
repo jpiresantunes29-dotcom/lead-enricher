@@ -6,8 +6,8 @@
 const AREAS=[
   {itens:[['inicio','Início','casa'],['conversas','Conversas','balao','nav-wa-count'],['chat','Assistente','brilho']]},
   {id:'vendas',nome:'Vendas',itens:[['negocios','Negócios','funil'],['orcamentos','Orçamentos','documento'],['contatos','Contatos','pessoas'],['history','Empresas','predio'],['produtos','Produtos','caixa']]},
-  {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario'],['agenda','Fila de contato','telefone','nav-today-count']]},
-  {id:'prospeccao',nome:'Prospecção',itens:[['','Analisar empresa','lupa'],['lote','Análise em lote','camadas'],['import','Importar planilha','entrada'],['sheet','Planilha','tabela'],['pipeline','Estágios','colunas']]},
+  {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario'],['agenda','Fila de contato','telefone','nav-today-count'],['agendamento','Link de agendamento','calendario']]},
+  {id:'prospeccao',nome:'Prospecção',itens:[['','Analisar empresa','lupa'],['lote','Análise em lote','camadas'],['import','Importar planilha','entrada'],['sheet','Planilha','tabela'],['pipeline','Estágios','colunas'],['captacao','Captação','entrada']]},
   {id:'analises',nome:'Análises',itens:[['relatorios','Relatórios','grafico'],['dashboard','Indicadores','alvo']]},
 ];
 const ICONES={
