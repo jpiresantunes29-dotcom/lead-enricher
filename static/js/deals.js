@@ -504,6 +504,7 @@ function renderDeal(){
       ${ownerAndTags('deal')}
       ${situacao}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
+      ${n.contact?'<div class="deal-actions"><button type="button" class="btn-outline" onclick="usarModelo({dealId:_deal.id},_deal.contact)">Usar modelo</button></div>':''}
       <div class="deal-actions">${acoes}</div>
       ${n.can_edit?dealComposer():''}
       ${typeof dealQuotesHtml==='function'?dealQuotesHtml(n):''}
