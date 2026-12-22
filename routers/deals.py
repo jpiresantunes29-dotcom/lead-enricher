@@ -20,6 +20,7 @@ from services.contatos import (
 )
 from services.empresas import empresa_parecida, nova_empresa, validar_site
 from services.entrada import sem_nulo, texto
+from services.equipe import atualizar_identidade
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -108,7 +109,12 @@ def membro_atual(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ) -> Member:
-    return membro_do_usuario(db, current_user.get("sub"))
+    membro = membro_do_usuario(db, current_user.get("sub"))
+    if not membro.active:
+        raise HTTPException(status_code=403, detail="Seu acesso a esta equipe foi desativado.")
+    if atualizar_identidade(membro, current_user):
+        db.commit()
+    return membro
 
 
 def _so_admin(membro: Member) -> None:
