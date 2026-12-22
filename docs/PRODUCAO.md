@@ -185,16 +185,21 @@ Depois de conectar, cadastre o webhook no painel da Meta:
 O handshake tem que passar na hora. Se falhar, o token não bate.
 
 Confira em `/api/wa/status`: `configurado` precisa ser `true`, `faltando`
-precisa estar vazio e `origem` precisa dizer `conta` — `ambiente` significa que
-aquela conta ainda está enviando pelo número do servidor.
+precisa estar vazio e `origem` precisa dizer `conta` — `ambiente` só
+aparece para a conta dona da instalação, quando ela usa o número do servidor.
 
 ### As variáveis antigas ainda funcionam
 
 `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_TEMPLATE_NAME`,
 `WHATSAPP_APP_SECRET` e `WHATSAPP_VERIFY_TOKEN` continuam valendo como
-**reserva**: quem ainda não conectou uma conta envia por elas. É o que mantém
-de pé a instalação que já estava funcionando. Uma conta conectada sempre tem
+**reserva**, mas só para a conta indicada em `SERVER_OWNER_USER_ID` (o id do
+usuário em Supabase → Authentication → Users). As outras contas precisam
+conectar o próprio número. Sem essa variável, ninguém envia pelo número do
+servidor. O mesmo vale para `CRM_WEBHOOK_URL`. Uma conta conectada sempre tem
 precedência sobre o ambiente.
+
+> **Antes de publicar esta versão**, defina `SERVER_OWNER_USER_ID` se você usa
+> o número do servidor; senão o envio dele para.
 
 > **`SECRETS_KEY` passa a ser obrigatória de verdade.** Os tokens da Meta ficam
 > cifrados no banco com ela. Se a chave mudar, as conexões param de abrir e o

@@ -434,3 +434,8 @@ def test_contato_de_outro_usuario_e_404(client):
     db.close()
     assert client.post(f"/api/leads/{lid}/decisores", json={"name": "X"}).status_code == 404
     assert client.get(f"/api/leads/{lid}/cadencia").status_code == 404
+
+
+def test_email_de_provedor_aberto_nao_forma_time():
+    assert team_of("ana@gmail.com", "u1") == "user:u1"
+    assert team_of("bia@Hotmail.com", "u2") == "user:u2"

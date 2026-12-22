@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from models.database import get_db, Lead, Activity, CRMConnection
 from middleware.auth import get_current_user
-from services import ai_insights, crypto
+from services import ai_insights, crypto, instalacao
 from services.crm import webhook as crm_webhook
 from services import email_verifier
 from services.providers import hunter
@@ -26,6 +26,11 @@ def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
+
+
+def _webhook_do_servidor(user_id: str) -> bool:
+    """O webhook do ambiente leva leads para o CRM do dono, e só os dele."""
+    return crm_webhook.is_configured() and instalacao.e_o_dono(user_id)
 
 
 def _user_webhook(db: Session, user_id: str) -> CRMConnection | None:
@@ -51,7 +56,7 @@ def integrations_status(
     user_id = current_user.get("sub")
     payload = {
         "ai": ai_insights.is_configured(),
-        "crm_webhook": crm_webhook.is_configured() or bool(_user_webhook(db, user_id)),
+        "crm_webhook": _webhook_do_servidor(user_id) or bool(_user_webhook(db, user_id)),
         "hunter": hunter.is_configured(),
     }
     if hunter.is_configured():
@@ -96,11 +101,11 @@ def push_to_crm(
     """Envia o lead completo (decisores + atividades) ao webhook CRM configurado.
 
     A conexão do próprio usuário (Configurações) tem precedência; o webhook
-    global via env segue funcionando como fallback.
+    do ambiente só atende o dono da instalação.
     """
     user_id = current_user.get("sub")
     conn = _user_webhook(db, user_id)
-    if not conn and not crm_webhook.is_configured():
+    if not conn and not _webhook_do_servidor(user_id):
         raise HTTPException(
             status_code=503,
             detail="CRM não configurado. Adicione seu webhook em Configurações.",

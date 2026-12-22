@@ -10,6 +10,7 @@ o cache explicitamente (ver `tests/test_seguranca.py`).
 import pytest
 
 from middleware import auth as auth_mod
+from middleware.limites import limiter
 
 # Guardada antes de qualquer monkeypatch: é o que permite testar a busca de
 # verdade (cache, resposta vazia, falha de rede) mesmo com a suíte offline.
@@ -25,3 +26,14 @@ def jwks_offline(monkeypatch):
     yield
     auth_mod._jwks_cache["em"] = 0.0
     auth_mod._jwks_cache["chaves"] = []
+
+
+@pytest.fixture(autouse=True)
+def instalacao_de_teste(monkeypatch):
+    """
+    Sem limite de requisições (a contagem em memória atravessaria os testes) e
+    com o usuário padrão da suíte como dono da instalação. Os dois
+    comportamentos são testados em `tests/test_marco_seguranca.py`.
+    """
+    monkeypatch.setattr(limiter, "enabled", False)
+    monkeypatch.setenv("SERVER_OWNER_USER_ID", "test-user-123")

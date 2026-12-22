@@ -18,10 +18,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from models.database import ImportBatch, Lead, get_db
 from models.schemas import (
     ImportBatchOut, ImportCommitRequest, ImportCommitResponse, ImportPreviewResponse,
@@ -34,7 +34,6 @@ from services.importer import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["import"])
-limiter = Limiter(key_func=rate_limit_key)
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_MIME = "text/csv; charset=utf-8"

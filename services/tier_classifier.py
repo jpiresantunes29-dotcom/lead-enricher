@@ -302,6 +302,16 @@ def classify_tier(
 
 # ── Gravação ─────────────────────────────────────────────────────────────────
 
+#: Provedores abertos: dividir o domínio não faz de duas pessoas um time.
+PUBLIC_EMAIL_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "outlook.com", "outlook.com.br", "hotmail.com",
+    "hotmail.com.br", "live.com", "msn.com", "yahoo.com", "yahoo.com.br",
+    "ymail.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
+    "gmx.com", "zoho.com", "uol.com.br", "bol.com.br", "terra.com.br",
+    "ig.com.br", "globo.com", "globomail.com", "r7.com",
+})
+
+
 def team_of(profile_email: Optional[str], user_id: str) -> str:
     """
     O "time" de um usuário: o domínio do e-mail dele.
@@ -310,10 +320,12 @@ def team_of(profile_email: Optional[str], user_id: str) -> str:
     @empresa.com.br são do mesmo time; um usuário de outra empresa não é —
     e é isso que impede a base de clientes de um time vazar para outro, e
     "outro executivo está tratando" de revelar a carteira de um concorrente.
-    Sem e-mail, o usuário é um time de um só.
+    Sem e-mail, ou com e-mail de provedor aberto, o usuário é um time de um só.
     """
     if profile_email and "@" in profile_email:
-        return profile_email.rsplit("@", 1)[1].strip().lower()
+        domain = profile_email.rsplit("@", 1)[1].strip().lower()
+        if domain not in PUBLIC_EMAIL_DOMAINS:
+            return domain
     return f"user:{user_id}"
 
 

@@ -5,16 +5,15 @@ Env-gated como o resumo da ficha: sem GROQ_API_KEY responde 503 e o resto do
 produto segue funcionando.
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from models.database import get_db
 from models.schemas import ChatRequest
 from services import crm_chat
 
 router = APIRouter(prefix="/api", tags=["chat"])
-limiter = Limiter(key_func=rate_limit_key)
 
 
 @router.post("/chat")

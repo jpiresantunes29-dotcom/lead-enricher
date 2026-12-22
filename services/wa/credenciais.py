@@ -10,9 +10,10 @@ com o lead de alguém usando a identidade de outra pessoa.
 Duas origens, nesta ordem:
 
   `conta`      a conexão do usuário. É o caminho normal.
-  `ambiente`   as variáveis do servidor. Continuam valendo como reserva para
-               quem ainda não conectou e para desenvolvimento/teste — tirar
-               isso quebraria toda instalação que hoje funciona com env var.
+  `ambiente`   as variáveis do servidor, só para a conta dona da instalação
+               (`SERVER_OWNER_USER_ID`). Qualquer outra conta sem conexão fica
+               sem WhatsApp: usar o número do servidor seria falar com o lead
+               dela pela identidade do dono.
 
 O que **não** cai para o ambiente: uma conexão gravada e ilegível. Quando a
 `SECRETS_KEY` muda, o token cifrado não abre (`crypto.ILEGIVEL`); tratar isso
@@ -27,6 +28,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from models.database import WhatsAppConnection
+from services import instalacao
 from services.crypto import ILEGIVEL
 
 logger = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ class Credenciais:
 
 
 def do_ambiente() -> Credenciais:
-    """As variáveis do servidor — a reserva de quem ainda não conectou."""
+    """As variáveis do servidor — a reserva do dono da instalação."""
     return Credenciais(
         phone_number_id=(os.getenv("WHATSAPP_PHONE_NUMBER_ID") or "").strip(),
         access_token=(os.getenv("WHATSAPP_ACCESS_TOKEN") or "").strip(),
@@ -129,12 +131,15 @@ def do_usuario(db: Session, user_id: str) -> Credenciais:
     """
     Por qual WhatsApp este usuário fala.
 
-    A conexão dele quando existe; as variáveis do servidor quando não.
+    A conexão dele quando existe. Sem conexão, as variáveis do servidor valem
+    apenas para o dono da instalação; os demais recebem credenciais vazias.
     """
     conexao = conexao_do_usuario(db, user_id)
-    if conexao is None:
+    if conexao is not None:
+        return _da_conexao(conexao)
+    if instalacao.e_o_dono(user_id):
         return do_ambiente()
-    return _da_conexao(conexao)
+    return Credenciais(origem=ORIGEM_CONTA)
 
 
 def por_phone_number_id(db: Session, phone_number_id: str):
@@ -143,8 +148,9 @@ def por_phone_number_id(db: Session, phone_number_id: str):
 
     O webhook precisa disto antes de validar a assinatura: cada conta tem o
     próprio App Secret, e sem saber o dono não há com o que comparar. Devolve
-    `(user_id, Credenciais)` — `user_id` é `None` quando o número é o do
-    ambiente ou quando não se reconhece o número.
+    `(user_id, Credenciais)`. O número do ambiente pertence ao dono da
+    instalação; `user_id` é `None` quando não há dono definido ou quando não
+    se reconhece o número.
     """
     pnid = (phone_number_id or "").strip()
     if pnid:
@@ -163,4 +169,6 @@ def por_phone_number_id(db: Session, phone_number_id: str):
         # conta que foi desconectada aqui e continua apontando para cá.
         return None, Credenciais(origem=ORIGEM_AMBIENTE,
                                  erro="Número não reconhecido nesta instalação.")
+    if pnid and pnid == ambiente.phone_number_id:
+        return instalacao.dono(), ambiente
     return None, ambiente
