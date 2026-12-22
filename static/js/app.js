@@ -22,7 +22,12 @@ const IMP_PREVIEW_COLS=5;
 /* ══════ SUPABASE AUTH ══════ */
 const _SB_URL='https://sgfbplozrpjnsudoawpz.supabase.co';
 const _SB_ANON='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNnZmJwbG96cnBqbnN1ZG9hd3B6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY1NTAyMjksImV4cCI6MjEwMjEyNjIyOX0.ry1F3IaKFd7yMFD8-pjj2j06xTZl6Xm8iUnweztCSMA';
+// Lido antes de criar o cliente, que consome e limpa o endereço de retorno.
+const _retornoAuth=Conta.lerRetorno(location.search,location.hash);
 const _sb = supabase.createClient(_SB_URL,_SB_ANON);
+if(_retornoAuth.tipo==='recovery'&&!_retornoAuth.erro)Conta.marcarRecuperacao();
+// Registrado já aqui: o evento sai antes do fim da carga da página.
+_sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){Conta.marcarRecuperacao();Conta.mostrar('nova');openAuthModal();}});
 let _profile=null;
 let currentLeadId=null;
 let currentLeadData=null;   // ficha aberta — usada pela prévia do relatório DNS
@@ -229,7 +234,7 @@ document.addEventListener('keydown',e=>{
 });
 
 function openAuthModal(){document.getElementById('auth-modal').classList.add('open');checarProvedores();}
-function closeAuthModal(){document.getElementById('auth-modal').classList.remove('open');}
+function closeAuthModal(){document.getElementById('auth-modal').classList.remove('open');Conta.fechou();}
 
 /* `comRetentativa` só faz sentido quando já existe sessão do provedor no
    navegador — é ela que o botão reenvia ao servidor. */
@@ -374,7 +379,7 @@ async function signOut(){
   showView('search');
 }
 
-function closeIfBackdrop(e,id){if(e.target===document.getElementById(id))document.getElementById(id).classList.remove('open');}
+function closeIfBackdrop(e,id){if(e.target===document.getElementById(id)){document.getElementById(id).classList.remove('open');if(id==='auth-modal')Conta.fechou();}}
 
 /* ══════ ROUTER (views por hash) ══════ */
 const ROUTES=['','inicio','relatorios','produtos','orcamentos','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
@@ -5732,7 +5737,7 @@ function esc(s){if(s==null)return'';return String(s).replace(/[&<>"']/g,c=>({'&'
 /* ══════ ATALHOS DE TECLADO ══════ */
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
-    document.querySelectorAll('.modal-overlay.open').forEach(m=>m.classList.remove('open'));
+    document.querySelectorAll('.modal-overlay.open').forEach(m=>{m.classList.remove('open');if(m.id==='auth-modal')Conta.fechou();});
   }
 });
 
@@ -5779,7 +5784,12 @@ document.addEventListener('DOMContentLoaded',async()=>{
     applyRoute();   // rota protegida sem sessão → volta pra busca e abre login
     if(!_qDomain)focusSearch();
   }
-  if(_erroOAuth){
+  if(Conta.linkVencido(_retornoAuth)){
+    _limparLoginPendente();
+    history.replaceState(null,'',location.pathname);
+    Conta.mostrar('esqueci');openAuthModal();
+    showAuthMsg('Este link venceu ou já foi usado. Para a senha, peça outro abaixo. Para confirmar a conta, tente entrar.');
+  }else if(_erroOAuth){
     _limparLoginPendente();
     showAuthMsg(`O provedor recusou o login: ${_erroOAuth}`);openAuthModal();
   }else if(!session){
@@ -5800,6 +5810,11 @@ document.addEventListener('DOMContentLoaded',async()=>{
     }
   }
 
+  if(session&&Conta.recuperando()){
+    history.replaceState(null,'',location.pathname);
+    Conta.mostrar('nova');applyRoute();openAuthModal();
+  }
+
   // mudanças de auth (callback do OAuth)
   _sb.auth.onAuthStateChange(async(event,session)=>{
     if(session){
@@ -5809,7 +5824,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
       // Só fecha o modal quando o servidor aceitou a sessão: fechar antes
       // esconderia justamente a mensagem que explica a recusa.
       if(!ok)return;
-      closeAuthModal();
+      if(!Conta.segurar())closeAuthModal();
       loadIntegrations();
       if(!wasLoggedIn){
         if(_pendingRoute){const r=_pendingRoute;_pendingRoute=null;location.hash=r;}

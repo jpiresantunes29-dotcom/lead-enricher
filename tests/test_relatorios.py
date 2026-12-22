@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from main import app
 from middleware.auth import get_current_user
-from models.database import Activity, Base, Deal, DealEvent, Member, get_db
+from models.database import Activity, Base, Deal, DealEvent, Member, Quote, QuoteItem, get_db
 from routers import reports
 
 if not any(getattr(r, "path", "") == "/api/reports/sales" for r in app.routes):
@@ -188,3 +188,94 @@ def test_csv_respeita_o_limite(como, cenario, monkeypatch):
     resp = como(ANA).get(f"/api/reports/sales.csv?{JAN_FEV}")
     assert resp.headers["x-truncated"] == "2"
     assert len(resp.text.splitlines()) == 3
+
+
+# ── Atividades, equipe e orçamentos ──────────────────────────────────────────
+ABAS = ("activities", "team", "quotes")
+
+
+@pytest.fixture
+def equipe(como, db, cenario):
+    """Bia vendedora, Caio desativado com números e Duda desativado sem nada."""
+    org = db.get(Member, ANA).org_id
+    db.get(Member, ANA).name = "Ana"
+    db.add_all([
+        Member(user_id=BIA, org_id=org, role="seller", name="Bia"),
+        Member(user_id="caio", org_id=org, role="seller", name="=Caio", active=False),
+        Member(user_id="duda", org_id=org, role="seller", name="Duda", active=False),
+    ])
+    db.commit()
+    e = cenario["stages"]
+    _negocio(db, e[0], "Da Bia", 40_00, _em(1, 5), "won", _em(1, 9), dono=BIA)
+    caio = _negocio(db, e[0], "Do Caio", 30_00, _em(1, 5), "lost", _em(1, 9), "x", dono="caio")
+    for tipo, extra in (("call", {"completed_at": _em(1, 8)}), ("task", {"due_at": _em(1, 8)}),
+                        ("note", {"completed_at": _em(1, 8)})):
+        db.add(Activity(deal_id=caio.id, user_id=BIA, type=tipo, created_at=_em(1, 7), **extra))
+    for numero, situacao, total in ((1, "approved", 270_00), (2, "rejected", 50_00),
+                                    (3, "approved", 100_00), (4, "draft", 10_00)):
+        orcamento = Quote(org_id=org, deal_id=caio.id, number=numero, status=situacao,
+                          total_cents=total, created_at=_em(1, 10))
+        orcamento.items = [QuoteItem(position=1, description="=Plano", quantity=3 if numero == 1 else 1,
+                                     unit_cents=100_00, discount_pct=10 if numero == 1 else 0)]
+        db.add(orcamento)
+    db.commit()
+
+
+def _aba(cliente, aba, query=JAN_FEV):
+    resp = cliente.get(f"/api/reports/{aba}?{query}")
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_atividades(como, equipe):
+    r = _aba(como(ANA), "activities")
+    # Só a ligação e a tarefa da Bia foram criadas no período; a nota não conta.
+    assert r["totals"] == {"created": 2, "completed": 4, "overdue": 2}
+    tipos = {t["type"]: (t["created"], t["completed"], t["overdue"]) for t in r["types"]}
+    assert tipos == {"call": (1, 3, 0), "meeting": (0, 1, 0), "task": (1, 0, 2)}
+    assert [(p["name"], p["completed"], p["overdue"]) for p in r["people"]] == [
+        ("Ana", 3, 1), ("Bia", 1, 1)]
+    assert [p["name"] for p in _aba(como(BIA), "activities")["people"]] == ["Bia"]
+
+
+def test_equipe_com_desativado_e_vendedor(como, equipe):
+    pessoas = {p["name"]: p for p in _aba(como(ANA), "team")["people"]}
+    assert set(pessoas) == {"Ana", "Bia", "=Caio"}
+    assert pessoas["Ana"]["won"] == {"count": 2, "value_cents": 400_00}
+    assert pessoas["Ana"]["open"] == {"count": 1, "value_cents": 200_00}
+    assert (pessoas["Ana"]["win_rate"], pessoas["Ana"]["completed"]) == (0.5, 3)
+    assert (pessoas["Bia"]["win_rate"], pessoas["Bia"]["completed"]) == (1.0, 1)
+    assert (pessoas["=Caio"]["active"], pessoas["=Caio"]["win_rate"]) == (False, 0.0)
+    assert [p["name"] for p in _aba(como(BIA), "team")["people"]] == ["Bia"]
+    csv_da_bia = como(BIA).get(f"/api/reports/team.csv?{JAN_FEV}").text
+    assert "Bia" in csv_da_bia and "Ana" not in csv_da_bia
+
+
+def test_orcamentos(como, equipe):
+    r = _aba(como(ANA), "quotes")
+    assert r["total"] == {"count": 4, "value_cents": 430_00}
+    assert [(s["status"], s["count"], s["value_cents"]) for s in r["statuses"]] == [
+        ("draft", 1, 10_00), ("sent", 0, 0), ("approved", 2, 370_00), ("rejected", 1, 50_00)]
+    assert r["approval_rate"] == 2 / 3
+    # 3 × 100 com 10% de desconto mais 1 × 100.
+    assert r["products"] == [{"name": "=Plano", "quantity": 4.0, "value_cents": 370_00}]
+
+
+def test_abas_sem_dados_no_periodo_e_em_outra_organizacao(como, equipe):
+    for cliente, query in ((como(ANA), "start=2024-01-01&end=2024-01-31"),
+                           (como("outra-org"), JAN_FEV)):
+        assert _aba(cliente, "activities", query)["types"] == []
+        orcamentos = _aba(cliente, "quotes", query)
+        assert (orcamentos["approval_rate"], orcamentos["products"]) == (None, [])
+    alheia = _aba(como("outra-org"), "team")["people"]
+    assert [(p["won"]["count"], p["open"]["count"], p["win_rate"]) for p in alheia] == [(0, 0, None)]
+
+
+@pytest.mark.parametrize("aba", ABAS)
+def test_csv_das_abas(como, equipe, aba):
+    resp = como(ANA).get(f"/api/reports/{aba}.csv?{JAN_FEV}")
+    assert resp.status_code == 200 and "attachment" in resp.headers["content-disposition"]
+    celulas = [c for linha in csv.reader(io.StringIO(resp.content.decode("utf-8-sig")),
+                                         delimiter=";") for c in linha]
+    assert not [c for c in celulas if c.startswith("=")]
+    assert como(ANA).get(f"/api/reports/{aba}.csv?start=2026-02-01&end=2026-01-01").status_code == 422

@@ -1065,6 +1065,8 @@ class Deal(Base):
     lost_reason = Column(String(300))
     stage_since = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     closed_at = Column(DateTime(timezone=True))
+    expected_close = Column(Date)
+    source = Column(String(60))
     #: Campos criados pela organização: {"id do campo": valor}.
     custom = Column(JSON, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -1269,7 +1271,7 @@ class QuoteItem(Base):
 
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "f1c6d8b3e527"
+ALEMBIC_HEAD = "a4d9e2b7c615"
 
 
 def _stamp_alembic_head() -> None:

@@ -1,7 +1,10 @@
-/* Relatórios de vendas (#relatorios).
+/* Relatórios (#relatorios): vendas, atividades, equipe e orçamentos.
    Usa de app.js: authFetch, esc e nav; de deals.js: funnelApi, dealMoney, _dealErro e dealNotice. */
 
-const _relFiltro={periodo:'90',inicio:'',fim:'',funil:''};
+const REL_ABAS={sales:['Vendas','vendas'],activities:['Atividades','atividades'],
+  team:['Equipe','equipe'],quotes:['Orçamentos','orcamentos']};
+const REL_SITUACOES={draft:'Rascunho',sent:'Enviado',approved:'Aprovado',rejected:'Recusado'};
+const _relFiltro={aba:'sales',periodo:'90',inicio:'',fim:'',funil:''};
 let _relCarga=0;
 
 const REL_TIPOS={call:'Ligações',email:'E-mails',meeting:'Reuniões',task:'Tarefas',note:'Notas'};
@@ -29,14 +32,18 @@ function _relDatas(){
 
 function _relQuery(){
   const p=new URLSearchParams(_relDatas());
-  if(_relFiltro.funil)p.set('pipeline_id',_relFiltro.funil);
+  if(_relFiltro.funil&&_relFiltro.aba==='sales')p.set('pipeline_id',_relFiltro.funil);
   return p;
 }
 
 /* ══════ TELA ══════ */
 function _relMontar(body){
   const f=_relFiltro,custom=f.periodo==='custom';
-  body.innerHTML=`<form class="deal-bar rel-filtros" onsubmit="relAplicar(event)">
+  body.innerHTML=`<div class="rel-abas" role="tablist" aria-label="Relatórios" onkeydown="relTeclas(event)">
+      ${Object.entries(REL_ABAS).map(([k,[n]])=>`<button type="button" role="tab" id="rel-aba-${k}" data-aba="${k}"
+        aria-controls="rel-painel" aria-selected="${k===f.aba}" tabindex="${k===f.aba?0:-1}" onclick="relAba('${k}')">${n}</button>`).join('')}
+    </div>
+    <form class="deal-bar rel-filtros" onsubmit="relAplicar(event)">
       <label>Período<select name="periodo" onchange="relPeriodo(this.form)">
         ${[['30','Últimos 30 dias'],['90','Últimos 90 dias'],['ano','Este ano'],['custom','Personalizado']]
           .map(([v,n])=>`<option value="${v}"${f.periodo===v?' selected':''}>${n}</option>`).join('')}
@@ -44,10 +51,32 @@ function _relMontar(body){
       <label class="rel-datas"${custom?'':' hidden'}>De<input type="date" name="inicio" min="2000-01-01" max="2100-12-31" value="${esc(f.inicio)}"></label>
       <label class="rel-datas"${custom?'':' hidden'}>Até<input type="date" name="fim" min="2000-01-01" max="2100-12-31" value="${esc(f.fim)}"></label>
       <button type="submit" class="btn-outline rel-datas"${custom?'':' hidden'}>Aplicar</button>
-      <label>Funil<select name="funil" onchange="relFunil(this.value)"><option value="">Todos os funis</option></select></label>
+      <label class="rel-funil"${f.aba==='sales'?'':' hidden'}>Funil<select name="funil" onchange="relFunil(this.value)"><option value="">Todos os funis</option></select></label>
       <button type="button" class="btn-outline rel-exportar" onclick="relExportar(this)">Exportar CSV</button>
     </form>
-    <div class="rel-conteudo"></div>`;
+    <div class="rel-conteudo" id="rel-painel" role="tabpanel" tabindex="0" aria-labelledby="rel-aba-${f.aba}"></div>`;
+}
+
+function relAba(aba){
+  _relFiltro.aba=aba;
+  const body=document.getElementById('relatorios-body');
+  body.querySelectorAll('[role=tab]').forEach(t=>{
+    const sim=t.dataset.aba===aba;
+    t.setAttribute('aria-selected',sim);
+    t.tabIndex=sim?0:-1;
+  });
+  body.querySelector('.rel-funil').hidden=aba!=='sales';
+  body.querySelector('.rel-conteudo').setAttribute('aria-labelledby','rel-aba-'+aba);
+  loadReports();
+}
+
+function relTeclas(ev){
+  const abas=Object.keys(REL_ABAS),i=abas.indexOf(ev.target.dataset.aba);
+  const n={ArrowRight:(i+1)%abas.length,ArrowLeft:(i+abas.length-1)%abas.length,Home:0,End:abas.length-1}[ev.key];
+  if(i<0||n===undefined)return;
+  ev.preventDefault();
+  relAba(abas[n]);
+  document.getElementById('rel-aba-'+abas[n]).focus();
 }
 
 function relPeriodo(form){
@@ -79,20 +108,21 @@ async function loadReports(){
   const body=document.getElementById('relatorios-body');
   if(!body.querySelector('.rel-conteudo'))_relMontar(body);
   const alvo=body.querySelector('.rel-conteudo');
-  const carga=++_relCarga;
+  const carga=++_relCarga,aba=_relFiltro.aba;
   dealNotice('');
   alvo.setAttribute('aria-busy','true');
   alvo.innerHTML='<div class="panel"><div class="muted-box" role="status">Carregando relatórios…</div></div>';
   try{
-    const dados=await funnelApi('/api/reports/sales?'+_relQuery());
+    const dados=await funnelApi(`/api/reports/${aba}?`+_relQuery());
     if(carga!==_relCarga)return;
-    body.querySelector('[name=funil]').innerHTML='<option value="">Todos os funis</option>'+dados.pipelines
+    if(dados.pipelines)body.querySelector('[name=funil]').innerHTML='<option value="">Todos os funis</option>'+dados.pipelines
       .map(p=>`<option value="${p.id}"${String(p.id)===_relFiltro.funil?' selected':''}>${esc(p.name)}</option>`).join('');
-    alvo.innerHTML=_relDesenho(dados);
+    alvo.innerHTML={sales:_relDesenho,activities:_relDesenhoAtividades,team:_relDesenhoEquipe,
+      quotes:_relDesenhoOrcamentos}[aba](dados);
   }catch(e){
     if(carga!==_relCarga||e.message==='not_authenticated')return;
     // Funil apagado em outra aba: volta para todos em vez de travar no erro.
-    if(e.status===404&&_relFiltro.funil){_relFiltro.funil='';loadReports();return;}
+    if(e.status===404&&aba==='sales'&&_relFiltro.funil){_relFiltro.funil='';loadReports();return;}
     alvo.innerHTML=_dealErro(e.message,'loadReports()');
   }
   alvo.removeAttribute('aria-busy');
@@ -212,12 +242,67 @@ function _relDesenho(d){
     ${_relMotivos(d.loss_reasons)}${_relAtividades(d.activities)}</div>`;
 }
 
+/* ══════ ATIVIDADES, EQUIPE E ORÇAMENTOS ══════ */
+const _relVazio=txt=>`<div class="panel"><div class="muted-box">${txt}</div></div>`;
+const _relQuem=p=>p.active?p.name:p.name+' (desativado)';
+const _relTopo=cartoes=>`<dl class="rel-numeros">${cartoes.map(([n,v,sub])=>
+  `<div class="panel"><dt>${n}</dt><dd>${v}</dd><dd class="rel-sub">${sub}</dd></div>`).join('')}</dl>`;
+
+/* Barras de um número só, com a mesma informação repetida na tabela. */
+function _relGrupo(titulo,nota,itens,nome,medida,texto,colunas,celulas,vazio){
+  if(!itens.length)return _relCartao(titulo,'',_relNada(vazio));
+  const maximo=Math.max(1,...itens.map(medida));
+  return _relCartao(titulo,nota,
+    `<ul class="rel-lista">${itens.map(x=>_relLinha(nome(x),medida(x),maximo,texto(x))).join('')}</ul>`
+    +_relTabela(titulo,colunas,itens.map(x=>[nome(x),...celulas(x)])));
+}
+
+function _relDesenhoAtividades(d){
+  if(!d.types.length)return _relVazio('Nenhuma atividade neste período. Escolha um período maior.');
+  const t=d.totals;
+  const grupo=(titulo,coluna,itens,nome,vazio)=>_relGrupo(titulo,'A barra mostra as concluídas.',itens,nome,
+    x=>x.completed,
+    x=>`${_relQtd(x.created,'criada','criadas')} · ${_relQtd(x.completed,'concluída','concluídas')} · ${_relQtd(x.overdue,'atrasada','atrasadas')}`,
+    [coluna,'Criadas','Concluídas','Atrasadas'],x=>[x.created,x.completed,x.overdue],vazio);
+  return _relTopo([['Criadas',_relNum(t.created),'no período'],['Concluídas',_relNum(t.completed),'no período'],
+      ['Atrasadas',_relNum(t.overdue),'venceram no período e seguem abertas']])
+    +`<div class="rel-grade">${grupo('Atividades por tipo','Tipo',d.types,x=>REL_TIPOS[x.type]||x.type,'')}
+    ${grupo('Atividades por pessoa','Pessoa',d.people,_relQuem,'Nenhuma atividade sua neste período.')}</div>`;
+}
+
+function _relDesenhoEquipe(d){
+  if(!d.people.some(p=>p.open.count||p.won.count||p.lost.count||p.completed))
+    return _relVazio('Ainda não há números da equipe neste período.');
+  const n=x=>`${_relNum(x.count)} · ${dealMoney(x.value_cents)}`;
+  return _relGrupo('Resultado por responsável',
+    'A barra mostra o valor ganho no período. Abertos valem hoje, em qualquer data.',
+    d.people,_relQuem,p=>p.won.value_cents,
+    p=>`ganhos ${n(p.won)} · perdidos ${n(p.lost)} · abertos ${n(p.open)} · taxa de ganho ${_relPct(p.win_rate)} · ${_relQtd(p.completed,'atividade concluída','atividades concluídas')}`,
+    ['Responsável','Abertos','Valor aberto','Ganhos','Valor ganho','Perdidos','Taxa de ganho','Atividades'],
+    p=>[p.open.count,dealMoney(p.open.value_cents),p.won.count,dealMoney(p.won.value_cents),p.lost.count,_relPct(p.win_rate),p.completed],'');
+}
+
+function _relDesenhoOrcamentos(d){
+  if(!d.total.count)return _relVazio('Nenhum orçamento criado neste período.');
+  const nome=s=>REL_SITUACOES[s.status]||s.status;
+  return _relTopo([['Orçamentos',_relNum(d.total.count),dealMoney(d.total.value_cents)],
+      ['Taxa de aprovação',_relPct(d.approval_rate),'aprovados sobre respondidos']])
+    +`<div class="rel-grade">${_relGrupo('Orçamentos por situação','Criados no período. A barra mostra a quantidade.',
+      d.statuses,nome,s=>s.count,s=>`${_relNum(s.count)} · ${dealMoney(s.value_cents)}`,
+      ['Situação','Quantidade','Valor'],s=>[s.count,dealMoney(s.value_cents)],'')}
+    ${_relGrupo('Produtos mais vendidos','Só orçamentos aprovados. A barra mostra o valor.',d.products,p=>p.name,
+      p=>p.value_cents,p=>`${_relNum(p.quantity,3)} · ${dealMoney(p.value_cents)}`,
+      ['Produto','Quantidade','Valor'],p=>[_relNum(p.quantity,3),dealMoney(p.value_cents)],
+      'Nenhum orçamento aprovado neste período.')}</div>`;
+}
+
 /* ══════ EXPORTAR ══════ */
 async function relExportar(botao){
   botao.disabled=true;
   dealNotice('');
   try{
-    const resp=await authFetch('/api/reports/sales.csv?'+_relQuery());
+    const aba=_relFiltro.aba;
+    const resp=await authFetch(`/api/reports/${aba}.csv?`+_relQuery());
     if(!resp.ok){
       const j=await resp.json().catch(()=>null);
       throw new Error(typeof j?.detail==='string'?j.detail:'Não foi possível exportar. Tente de novo.');
@@ -226,7 +311,7 @@ async function relExportar(botao){
     const a=document.createElement('a');
     const d=_relDatas();
     a.href=url;
-    a.download=`vendas_${d.start}_${d.end}.csv`;
+    a.download=`${REL_ABAS[aba][1]}_${d.start}_${d.end}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     const corte=resp.headers.get('X-Truncated');
