@@ -38,6 +38,7 @@ from models.database import (
     RELATIONSHIP_DO_NOT_CONTACT,
     utcnow,
 )
+from services.atividades import sem_negocio_encerrado
 from services.cadence import TZ
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ def _resumo_da_conta(db: Session, user_id: str, total: int) -> str:
     # "Hoje" no fuso da agenda, não no do servidor.
     agora = utcnow()
     fim_do_dia = datetime.combine(agora.astimezone(TZ).date(), time(23, 59, 59), tzinfo=TZ)
-    abertas = db.query(Activity).filter(
+    abertas = sem_negocio_encerrado(db.query(Activity)).filter(
         Activity.user_id == user_id,
         Activity.due_at.isnot(None),
         Activity.completed_at.is_(None),

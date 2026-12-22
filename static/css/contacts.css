@@ -1,0 +1,29 @@
+/* ── Barra e filtros ── */
+.contact-filters .deal-bar{margin-bottom:var(--space-2)}
+.contact-filters .contact-more{margin-bottom:var(--space-3)}
+.contact-filters .contact-more .deal-bar{margin:var(--space-2) 0 0}
+.contact-filters .contact-more label{margin-top:0}
+.contact-tools{align-items:center;color:var(--text-2)}
+.contact-first-tool{margin-left:auto}
+.contact-empty{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--space-2);margin-top:var(--space-3)}
+
+/* ── Seleção ── */
+.contact-tbl .contact-pick{width:44px}
+.contact-pick label{display:grid;place-items:center;min-width:24px;min-height:32px;cursor:pointer}
+
+/* ── Importação ── */
+.contact-warn{color:var(--warn)}
+.contact-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:var(--space-3)}
+.contact-map select,.deal-dialog input[type=file]{min-width:0;max-width:100%}
+.contact-preview{max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-sm)}
+.contact-preview td,.contact-preview th{white-space:nowrap}
+.contact-errors{max-height:280px;overflow:auto;margin:0;padding-left:var(--space-5)}
+.contact-errors li{overflow-wrap:anywhere}
+.deal-dialog .contact-preview,.deal-dialog .contact-map{min-width:0}
+.contact-preview:focus-visible,.contact-errors:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+@media (max-width:600px){
+  .contact-filters .deal-bar label{flex:1 1 100%}
+  .contact-filters .deal-bar select,.contact-filters .deal-bar input{width:100%}
+  .contact-first-tool{margin-left:0}
+}

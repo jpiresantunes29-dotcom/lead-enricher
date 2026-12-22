@@ -22,7 +22,12 @@ const IMP_PREVIEW_COLS=5;
 /* ══════ SUPABASE AUTH ══════ */
 const _SB_URL='https://sgfbplozrpjnsudoawpz.supabase.co';
 const _SB_ANON='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNnZmJwbG96cnBqbnN1ZG9hd3B6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY1NTAyMjksImV4cCI6MjEwMjEyNjIyOX0.ry1F3IaKFd7yMFD8-pjj2j06xTZl6Xm8iUnweztCSMA';
+// Lido antes de criar o cliente, que consome e limpa o endereço de retorno.
+const _retornoAuth=Conta.lerRetorno(location.search,location.hash);
 const _sb = supabase.createClient(_SB_URL,_SB_ANON);
+if(_retornoAuth.tipo==='recovery'&&!_retornoAuth.erro)Conta.marcarRecuperacao();
+// Registrado já aqui: o evento sai antes do fim da carga da página.
+_sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){Conta.marcarRecuperacao();Conta.mostrar('nova');openAuthModal();}});
 let _profile=null;
 let currentLeadId=null;
 let currentLeadData=null;   // ficha aberta — usada pela prévia do relatório DNS
@@ -229,7 +234,7 @@ document.addEventListener('keydown',e=>{
 });
 
 function openAuthModal(){document.getElementById('auth-modal').classList.add('open');checarProvedores();}
-function closeAuthModal(){document.getElementById('auth-modal').classList.remove('open');}
+function closeAuthModal(){document.getElementById('auth-modal').classList.remove('open');Conta.fechou();}
 
 /* `comRetentativa` só faz sentido quando já existe sessão do provedor no
    navegador — é ela que o botão reenvia ao servidor. */
@@ -374,10 +379,10 @@ async function signOut(){
   showView('search');
 }
 
-function closeIfBackdrop(e,id){if(e.target===document.getElementById(id))document.getElementById(id).classList.remove('open');}
+function closeIfBackdrop(e,id){if(e.target===document.getElementById(id)){document.getElementById(id).classList.remove('open');if(id==='auth-modal')Conta.fechou();}}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','lote','import','sheet','dashboard','pipeline','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','inicio','relatorios','produtos','orcamentos','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
 
 function nav(route){
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
@@ -387,8 +392,28 @@ function nav(route){
 
 /* Cada view se apresenta na topbar: o que é a tela e para que serve. */
 const VIEW_META={
+  convite:{
+    title:'Convite',
+    sub:'Entrar em uma equipe.',
+  },
+  produtos:{
+    title:'Produtos',
+    sub:'O que você vende, com preço.',
+  },
+  orcamentos:{
+    title:'Orçamentos',
+    sub:'Propostas de preço dos seus negócios.',
+  },
+  relatorios:{
+    title:'Relatórios',
+    sub:'Vendas, atividades, equipe e orçamentos no período escolhido.',
+  },
+  inicio:{
+    title:'Início',
+    sub:'O que pede sua atenção hoje.',
+  },
   search:{
-    title:'Nova análise',
+    title:'Analisar empresa',
     sub:'Digite o site e receba a ficha em segundos.',
   },
   lote:{
@@ -403,20 +428,28 @@ const VIEW_META={
     title:'Planilha',
     sub:'Suas colunas e as que descobrimos, lado a lado.',
   },
+  negocios:{
+    title:'Negócios',
+    sub:'Suas vendas em andamento, por etapa.',
+  },
+  contatos:{
+    title:'Contatos',
+    sub:'As pessoas com quem você negocia.',
+  },
   pipeline:{
-    title:'Pipeline',
+    title:'Estágios da prospecção',
     sub:'Seus leads por estágio.',
   },
   agenda:{
-    title:'Agenda',
+    title:'Fila de contato',
     sub:'Quem contatar hoje. Comece pelas atrasadas.',
   },
   followups:{
-    title:'Follow-ups',
-    sub:'Todas as tarefas abertas.',
+    title:'Atividades',
+    sub:'Tarefas, reuniões, ligações e e-mails marcados.',
   },
   dashboard:{
-    title:'Dashboard',
+    title:'Indicadores da prospecção',
     sub:'Ligações, contatos e reuniões do período.',
   },
   conversas:{
@@ -424,16 +457,16 @@ const VIEW_META={
     sub:'WhatsApp com os leads.',
   },
   chat:{
-    title:'Chat',
+    title:'Assistente',
     sub:'Pergunte sobre o pipeline. Use @ para citar um lead.',
   },
   history:{
-    title:'Histórico',
+    title:'Empresas',
     sub:'Todas as empresas analisadas.',
   },
   settings:{
     title:'Configurações',
-    sub:'Conta, integrações e extensão.',
+    sub:'Conta, equipe, cadastros e integrações.',
   },
 };
 
@@ -447,11 +480,12 @@ function showView(v){
   if(s)s.textContent=meta.sub;
   // Só as ações da tela atual ficam visíveis — nada de botão sem contexto.
   document.querySelectorAll('.tb-slot').forEach(el=>el.classList.toggle('active',el.dataset.slot===v));
-  document.getElementById('tb-new-btn')?.classList.toggle('hidden',v==='search');
   window.scrollTo({top:0});
 }
 
-function applyRoute(){
+function applyRoute(troca){
+  // Um orçamento com alterações se salva antes de a tela trocar, ou segura a troca.
+  if(troca?.oldURL&&typeof quoteLeave==='function'&&!quoteLeave(troca.oldURL))return;
   let h=location.hash.slice(1);
   // O simulador virou a "conversa de teste" dentro de Conversas — link/aba
   // salva do endereço antigo continua levando a algum lugar útil.
@@ -461,6 +495,29 @@ function applyRoute(){
     if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
     showView('search');
     if(id)openLead(id);
+    return;
+  }
+  if(/^negocio-\d+$/.test(h)&&typeof loadDeal==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('negocios');
+    loadDeal(Number(h.slice(8)));
+    return;
+  }
+  if(/^contato-\d+$/.test(h)&&typeof loadContact==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('contatos');
+    loadContact(Number(h.slice(8)));
+    return;
+  }
+  if(/^orcamento-\d+$/.test(h)&&typeof loadQuote==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('orcamentos');
+    loadQuote(Number(h.slice(10)));
+    return;
+  }
+  if(/^convite-[\w-]+$/.test(h)&&typeof openInvite==='function'){
+    showView('convite');
+    openInvite(h.slice(8));
     return;
   }
   if(!ROUTES.includes(h))h='';
@@ -475,10 +532,16 @@ function applyRoute(){
   else if(h==='import')loadImport();
   // A grade vive em sheet.js: se o arquivo não carregou, a view não trava a navegação.
   else if(h==='sheet'&&typeof loadSheet==='function')loadSheet();
+  else if(h==='inicio'&&typeof loadInicio==='function')loadInicio();
+  else if(h==='produtos'&&typeof loadProducts==='function')loadProducts();
+  else if(h==='orcamentos'&&typeof loadQuotes==='function')loadQuotes();
+  else if(h==='relatorios'&&typeof loadReports==='function')loadReports();
   else if(h==='dashboard')loadDashboard();
   else if(h==='pipeline')loadPipeline();
+  else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
+  else if(h==='contatos'&&typeof loadContacts==='function')loadContacts();
   else if(h==='agenda')loadAgenda();
-  else if(h==='followups')loadFollowups();
+  else if(h==='followups'&&typeof loadActivities==='function')loadActivities();
   else if(h==='conversas')loadConversas();
   else if(h==='chat')loadChat();
   else if(h==='history')loadHistory();
@@ -604,85 +667,6 @@ async function downloadIcs(activityId){
   a.href=url;a.download=`leadenricher_${activityId}.ics`;
   document.body.appendChild(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},1000);
-}
-
-/* ══════ VIEW: FOLLOW-UPS ══════ */
-async function loadFollowups(){
-  const body=document.getElementById('followups-body');
-  const summary=document.getElementById('fu-summary');
-  body.innerHTML='<div class="panel"><div class="muted-box">Carregando…</div></div>';
-  try{
-    const resp=await authFetch('/api/activities/pending');
-    const list=await resp.json();
-    if(!resp.ok){body.innerHTML='<div class="panel"><div class="muted-box">Não foi possível carregar. Tente de novo.</div></div>';return;}
-    if(!list.length){
-      if(summary)summary.textContent='';
-      body.innerHTML=`<div class="panel"><div class="muted-box">
-        Tudo em dia — nenhum follow-up pendente.<br/>
-        Quando você registrar uma ligação sem resposta, a tarefa de retorno aparece aqui.
-        <a class="empty-cta" href="#" onclick="nav('');focusSearch();return false">Analisar um domínio</a>
-      </div></div>`;
-      return;
-    }
-    // A tarefa só traz o lead_id: o nome da empresa vem da lista de leads,
-    // e se ela falhar a linha mostra "Lead #id" — a fila não depende disso.
-    const nomes={},dominios={};
-    try{
-      const rl=await authFetch('/api/leads?per_page=100');
-      if(rl.ok)(await rl.json()).forEach(l=>{nomes[l.id]=l.company_name||l.domain;dominios[l.id]=l.domain;});
-    }catch(e){if(e.message==='not_authenticated')throw e;}
-
-    const now=Date.now();
-    const endOfDay=new Date();endOfDay.setHours(23,59,59,999);
-    const endOfTomorrow=new Date(endOfDay);endOfTomorrow.setDate(endOfTomorrow.getDate()+1);
-    // Grupos como na lista de tarefas do CRM de referência; a API já manda por data.
-    const grupos={late:[],today:[],tomorrow:[],later:[]};
-    list.forEach(a=>{
-      const t=a.due_at?new Date(a.due_at).getTime():Infinity;
-      const g=t<now?'late':t<=endOfDay.getTime()?'today':t<=endOfTomorrow.getTime()?'tomorrow':'later';
-      grupos[g].push(a);
-    });
-    const late=grupos.late.length,today=grupos.today.length;
-    const row=(a,isLate)=>{
-      const due=a.due_at?new Date(a.due_at):null;
-      const when=due?due.toLocaleString('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'sem data';
-      const kind=STEP_LABELS[a.step]||(a.type==='meeting'?'Reunião':'Retornar contato');
-      const empresa=nomes[a.lead_id]||`Lead #${a.lead_id}`;
-      const ics=a.type==='meeting'
-        ? `<button class="fu-btn" onclick="downloadIcs(${a.id})" title="Baixar convite de calendário (.ics)">Convite .ics</button>`
-        : '';
-      return `<tr class="fu-tr${isLate?' late':''}">
-        <td class="fu-td-check"><button class="fu-check" onclick="completeActivity(${a.id})" title="Concluir: marcar como resolvido e tirar da fila" aria-label="Concluir ${esc(kind)}"></button></td>
-        <td class="fu-td-task"><span class="fu-kind">${esc(kind)}</span>${a.notes?`<span class="fu-notes">${esc(a.notes)}</span>`:''}</td>
-        <td><button class="fu-lead" onclick="loadLeadIntoView(${a.lead_id})" title="Abrir a ficha da empresa">${logoHtml(dominios[a.lead_id],empresa,'sm')}${esc(empresa)}</button></td>
-        <td class="fu-when${isLate?' late':''}">${KB_IC.data}${when}</td>
-        <td class="fu-td-act">${ics}</td>
-      </tr>`;
-    };
-    const secao=(titulo,lista,isLate)=>lista.length
-      ? `<tr class="fu-group"><td colspan="5">${titulo} <span>${lista.length}</span></td></tr>${lista.map(a=>row(a,isLate)).join('')}`
-      : '';
-    const tags=[
-      late?`<span class="fu-tag late">${late} atrasado${late>1?'s':''}</span>`:'',
-      today?`<span class="fu-tag today">${today} para hoje</span>`:'',
-      `<span class="fu-tag">${list.length} no total</span>`,
-    ].filter(Boolean).join('');
-    if(summary)summary.textContent=late?`${late} tarefa(s) em atraso`:'Fila em dia';
-    body.innerHTML=`<div class="panel">
-      <div class="fu-head">${tags}</div>
-      <div class="tbl-scroll"><table class="lead-tbl fu-tbl">
-        <thead><tr><th></th><th>Tarefa</th><th>Empresa</th><th>Prazo</th><th></th></tr></thead>
-        <tbody>${secao('Atrasadas',grupos.late,true)}${secao('Hoje',grupos.today,false)}${secao('Amanhã',grupos.tomorrow,false)}${secao('Próximos dias',grupos.later,false)}</tbody>
-      </table></div>
-    </div>`;
-  }catch(e){if(e.message!=='not_authenticated')body.innerHTML='<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';}
-}
-
-async function completeActivity(id){
-  try{
-    await authFetch(`/api/activities/${id}`,{method:'PATCH',body:JSON.stringify({completed:true})});
-    loadFollowups();loadTodayFollowupsCount();
-  }catch(_){}
 }
 
 /* ══════ VIEW: ANÁLISE EM LOTE ══════
@@ -1253,6 +1237,7 @@ function renderResult(data){
     </details>
     <div id="call-feedback" class="call-feedback call-feedback-out"></div>
     <div class="ai-box" id="ai-box" style="display:none"></div>
+    <button type="button" class="btn-outline deal-from-lead" data-deal-lead="${esc(data.company_name||data.domain||'')}" onclick="dealFromLead()">Criar negócio</button>
     <section class="note-box" aria-label="Notas">
       <div class="note-head"><h4>Notas</h4><button type="button" class="note-add" id="note-add" onclick="addLeadNote()">+ Adicionar nota</button></div>
       <textarea id="note-text" class="note-text" rows="3" placeholder="Escreva uma nota sobre esta empresa…" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter')addLeadNote()"></textarea>
@@ -3729,6 +3714,10 @@ const _setHead=(icon,title,desc)=>`<div class="set-head">
 </div>`;
 const IC_USER='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
 const IC_PLUG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/></svg>';
+const IC_FIELDS='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="11" height="6" rx="1.5"/><path d="M19 14v6M16 17h6"/></svg>';
+const IC_LIST='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>';
+const IC_TEAM='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg>';
+const IC_TAG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.6 2.6 21 11a2 2 0 0 1 0 2.8L13.8 21a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>';
 const IC_EXT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg>';
 const IC_EXIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
 const IC_WA='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20.5l1.7-5.2A8.5 8.5 0 1 1 21 11.5z"/><path d="M8.5 9.5c0 3.3 2.7 6 6 6"/></svg>';
@@ -3750,7 +3739,17 @@ const SET_SECOES=[
   {id:'integracoes',lbl:'Integrações', desc:'CRM e Lusha',           icon:IC_PLUG},
   {id:'whatsapp',   lbl:'WhatsApp',    desc:'Seu número',            icon:IC_WA},
   {id:'extensao',   lbl:'Extensão',    desc:'LinkedIn no navegador', icon:IC_EXT},
+  {id:'equipe',     lbl:'Equipe',      desc:'Pessoas e convites',    icon:IC_TEAM, tela:el=>renderTeamAdmin(el)},
+  {id:'etiquetas',  lbl:'Etiquetas',   desc:'Negócios e contatos',   icon:IC_TAG, tela:el=>renderTagsAdmin(el)},
+  {id:'campos',     lbl:'Campos',      desc:'Negócios e contatos',   icon:IC_FIELDS, tela:el=>renderCustomFieldsAdmin(el)},
+  {id:'cadastros',  lbl:'Cadastros',   desc:'Motivos e origens',     icon:IC_LIST, tela:el=>renderCatalogAdmin(el)},
 ];
+
+/* Seção que tem tela própria: carrega só quando é aberta. */
+function abrirTelaDaSecao(id){
+  const secao=SET_SECOES.find(s=>s.id===id),el=document.querySelector(`#set-sec-${id} .set-tela`);
+  if(secao?.tela&&el)secao.tela(el);
+}
 
 function setTab(id){
   if(!SET_SECOES.some(s=>s.id===id))id='conta';
@@ -3761,6 +3760,7 @@ function setTab(id){
     b.setAttribute('aria-selected',on?'true':'false');
   });
   document.querySelectorAll('.set-sec').forEach(s=>s.classList.toggle('active',s.dataset.sec===id));
+  abrirTelaDaSecao(id);
 }
 
 /* Cabeçalho de uma sub-área dentro de um painel — separa credenciais de
@@ -3980,6 +3980,8 @@ function renderSettings(me,conns,wa,lusha){
     },
   };
 
+  SET_SECOES.filter(s=>s.tela).forEach(s=>{secoes[s.id]={sub:'',html:'<div class="set-tela"></div>'};});
+
   if(!secoes[_setTab])_setTab='conta';
 
   const abas=SET_SECOES.map(s=>`
@@ -4009,6 +4011,7 @@ function renderSettings(me,conns,wa,lusha){
       <nav class="set-nav" role="tablist" aria-label="Seções das configurações">${abas}</nav>
       <div class="set-pane">${paineis}</div>
     </div>`;
+  abrirTelaDaSecao(_setTab);
 }
 
 /* ══════ EXTENSÃO: código de pareamento ══════ */
@@ -5359,6 +5362,15 @@ async function loadAgenda(){
   }
 }
 
+async function agConcluirNegocio(botao,id){
+  botao.disabled=true;
+  try{
+    const resp=await authFetch(`/api/activities/${id}`,{method:'PATCH',body:JSON.stringify({completed:true})});
+    if(!resp.ok)throw new Error();
+    loadAgenda();loadTodayFollowupsCount();
+  }catch(e){botao.disabled=false;botao.textContent='Tentar de novo';}
+}
+
 function renderAgenda(d){
   const res=(d&&d.resumo)||{};
   const atr=(d&&d.atrasadas)||[];
@@ -5380,7 +5392,8 @@ function renderAgenda(d){
   </div>`;
 
   const main=document.getElementById('ag-main');
-  if(!atr.length&&!hoje.length){
+  const neg=(d&&d.negocios)||[];
+  if(!atr.length&&!hoje.length&&!neg.length){
     main.innerHTML=`<div class="panel"><div class="muted-box">
       ${ehHoje?'Nada para hoje.':'Nada neste dia.'}
       <div class="ag-empty-acts">
@@ -5394,7 +5407,13 @@ function renderAgenda(d){
       <div class="ag-sec-head"><h3>${titulo}</h3><span class="fu-tag ${classe}">${lista.length}</span></div>
       ${lista.map(it=>agItemHtml(it,late)).join('')}
     </section>`:'';
-  main.innerHTML=secao('Atrasadas',atr,true,'late')+secao(ehHoje?'Hoje':'Neste dia',hoje,false,'today');
+  const negocios=neg.length?`<section class="ag-sec">
+      <div class="ag-sec-head"><h3>Tarefas de negócios</h3><span class="fu-tag">${neg.length}</span></div>
+      <div class="panel"><ul class="deal-events">${neg.map(a=>`<li><span><a class="btn-link" href="#negocio-${a.deal_id}">${esc(a.deal_title)}</a> ${esc(ACT_LABELS[a.type]||a.type)}${a.notes?`: ${esc(a.notes)}`:''}</span>
+        <span class="deal-row-act"><time class="${new Date(a.due_at)<new Date()?'deal-late':''}">${new Date(a.due_at).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}</time>
+        <button type="button" class="btn-link" onclick="agConcluirNegocio(this,${a.id})">Concluir</button></span></li>`).join('')}</ul></div>
+    </section>`:'';
+  main.innerHTML=secao('Atrasadas',atr,true,'late')+negocios+secao(ehHoje?'Hoje':'Neste dia',hoje,false,'today');
 }
 
 function agItemHtml(it,late){
@@ -5717,15 +5736,8 @@ function esc(s){if(s==null)return'';return String(s).replace(/[&<>"']/g,c=>({'&'
 
 /* ══════ ATALHOS DE TECLADO ══════ */
 document.addEventListener('keydown',e=>{
-  if((e.metaKey||e.ctrlKey)&&e.key==='k'){
-    e.preventDefault();
-    // troca a view de forma síncrona para o foco funcionar (hashchange é assíncrono)
-    if(location.hash)history.replaceState(null,'',location.pathname);
-    showView('search');
-    document.getElementById('domain-input')?.focus();
-  }
   if(e.key==='Escape'){
-    document.querySelectorAll('.modal-overlay.open').forEach(m=>m.classList.remove('open'));
+    document.querySelectorAll('.modal-overlay.open').forEach(m=>{m.classList.remove('open');if(m.id==='auth-modal')Conta.fechou();});
   }
 });
 
@@ -5764,14 +5776,20 @@ document.addEventListener('DOMContentLoaded',async()=>{
     _limparLoginPendente();
     const ok=await loadProfile();
     loadIntegrations();
+    if(ok&&typeof resumeInvite==='function')resumeInvite();
+    if(ok&&!location.hash&&!_qDomain)history.replaceState(null,'','#inicio');
     applyRoute();
-    if(ok&&!location.hash&&!_qDomain)focusSearch();
   }else{
     updateNavUser();
     applyRoute();   // rota protegida sem sessão → volta pra busca e abre login
     if(!_qDomain)focusSearch();
   }
-  if(_erroOAuth){
+  if(Conta.linkVencido(_retornoAuth)){
+    _limparLoginPendente();
+    history.replaceState(null,'',location.pathname);
+    Conta.mostrar('esqueci');openAuthModal();
+    showAuthMsg('Este link venceu ou já foi usado. Para a senha, peça outro abaixo. Para confirmar a conta, tente entrar.');
+  }else if(_erroOAuth){
     _limparLoginPendente();
     showAuthMsg(`O provedor recusou o login: ${_erroOAuth}`);openAuthModal();
   }else if(!session){
@@ -5792,6 +5810,11 @@ document.addEventListener('DOMContentLoaded',async()=>{
     }
   }
 
+  if(session&&Conta.recuperando()){
+    history.replaceState(null,'',location.pathname);
+    Conta.mostrar('nova');applyRoute();openAuthModal();
+  }
+
   // mudanças de auth (callback do OAuth)
   _sb.auth.onAuthStateChange(async(event,session)=>{
     if(session){
@@ -5801,11 +5824,11 @@ document.addEventListener('DOMContentLoaded',async()=>{
       // Só fecha o modal quando o servidor aceitou a sessão: fechar antes
       // esconderia justamente a mensagem que explica a recusa.
       if(!ok)return;
-      closeAuthModal();
+      if(!Conta.segurar())closeAuthModal();
       loadIntegrations();
       if(!wasLoggedIn){
         if(_pendingRoute){const r=_pendingRoute;_pendingRoute=null;location.hash=r;}
-        else{applyRoute();focusSearch();}
+        else nav('inicio');
       }
     }else{
       _profile=null;
