@@ -332,7 +332,7 @@ function renderContact(){
     <article class="panel deal-detail">
       <header><h2>${esc(c.name)}</h2>${c.job_title?`<p>${esc(c.job_title)}</p>`:''}</header>
       ${livre?'':`<p class="deal-result perdido">Pediu para não receber contato em ${dealWhen(c.opted_out_at)}.</p>`}
-      <div class="deal-actions"><button type="button" class="btn-primary" onclick="openDealForm({contact:_contact})">Criar negócio</button>${canais}</div>
+      <div class="deal-actions"><button type="button" class="btn-primary" onclick="openDealForm({contact:_contact})">Criar negócio</button>${canais}${livre?'<button type="button" class="btn-outline" onclick="usarModelo({contactId:_contact.id},_contact)">Usar modelo</button>':''}</div>
       ${ownerAndTags('contact')}
       <dl class="contact-data">
         ${linha('Empresa',c.lead&&`<button type="button" class="btn-link" onclick="loadLeadIntoView(${c.lead.id})">${esc(c.lead.name)}</button>`)}
@@ -486,4 +486,15 @@ function chosenPerson(form){
   if(!txt)return null;
   if(!_pessoas.has(txt))throw _campoInvalido('contact','Escolha uma pessoa da lista ou deixe o campo vazio.');
   return _pessoas.get(txt);
+}
+
+/* ══════ MODELO DE MENSAGEM ══════ */
+/* Abre o e-mail ou o WhatsApp da própria pessoa com o texto; quem envia é ela. */
+function usarModelo(alvo,pessoa){
+  messageTemplatePicker({...alvo,aoEscolher:m=>{
+    const e=encodeURIComponent;
+    if(m.channel==='email'&&pessoa?.email)location.href=`mailto:${e(pessoa.email)}?subject=${e(m.subject)}&body=${e(m.body)}`;
+    else if(m.channel==='whatsapp'&&pessoa?.phone)window.open(`https://wa.me/${pessoa.phone.replace(/\D/g,'')}?text=${e(m.body)}`,'_blank','noopener');
+    else dealNotice('Esta pessoa não tem esse meio de contato.',true);
+  }});
 }
