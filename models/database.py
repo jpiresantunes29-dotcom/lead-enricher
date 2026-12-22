@@ -914,7 +914,7 @@ class WaContact(Base):
 
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "f3a91c7d2e58"
+ALEMBIC_HEAD = "b8d5f20c3e74"
 
 
 def _stamp_alembic_head() -> None:

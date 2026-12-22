@@ -8,10 +8,10 @@ enquanto a tela está aberta, o cron quando não está. Ver services/jobs.py.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from models.database import get_db
 from models.schemas import (
     BatchCreateRequest, BatchCreateResponse, BatchProgressOut, BatchRunResponse,
@@ -22,7 +22,6 @@ from services import domain_list, jobs
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["lote"])
-limiter = Limiter(key_func=rate_limit_key)
 
 
 @router.post("/batches", response_model=BatchCreateResponse)

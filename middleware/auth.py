@@ -689,25 +689,50 @@ def diagnostico(token: str = "") -> dict:
     return relatorio
 
 
+def _sub_para_limite(token: str) -> Optional[str]:
+    """
+    O usuário de um token válido, sem ir à rede.
+
+    Roda antes da autenticação, em toda requisição: usa só as chaves já em mãos
+    para que um `kid` inventado não force uma busca de JWKS a cada chamada.
+    """
+    try:
+        kid = jwt.get_unverified_header(token).get("kid")
+        chave = next(
+            (c for c in (_jwks_cache["chaves"] or _jwks_embutido())
+             if kid and c.get("kid") == kid and c.get("kty") != "oct"),
+            None,
+        )
+        if chave is not None:
+            algs = _ALGS_JWKS.get(chave.get("kty"), [])
+            payload = jwt.decode(token, chave, algorithms=algs, options={"verify_aud": False})
+        elif jwt_configured():
+            payload = jwt.decode(token, jwt_secret(), algorithms=["HS256"],
+                                 options={"verify_aud": False})
+        else:
+            return None
+    except Exception:
+        return None
+    return payload.get("sub")
+
+
+def _ip_do_cliente(request: Request) -> str:
+    """Na Vercel o IP da conexão é o do proxy; ela grava o real em X-Real-IP."""
+    if os.getenv("VERCEL"):
+        ip = (request.headers.get("x-real-ip") or "").strip()
+        if ip:
+            return ip
+    return get_remote_address(request)
+
+
 def rate_limit_key(request: Request) -> str:
     """
     Chave de rate limit por usuário autenticado, com fallback para IP. Atrás de
     proxy todos compartilham IP — limitar só por IP puniria todo mundo junto.
     """
     auth = request.headers.get("authorization", "")
-    if not auth.lower().startswith("bearer "):
-        return get_remote_address(request)
-
-    token = auth[7:]
-    if jwt_configured():
-        try:
-            payload = jwt.decode(
-                token, jwt_secret(), algorithms=["HS256"],
-                options={"verify_aud": False},
-            )
-            sub = payload.get("sub")
-            if sub:
-                return f"user:{sub}"
-        except JWTError:
-            pass  # token inválido → cai no IP
-    return get_remote_address(request)
+    if auth.lower().startswith("bearer "):
+        sub = _sub_para_limite(auth[7:])
+        if sub:
+            return f"user:{sub}"
+    return _ip_do_cliente(request)

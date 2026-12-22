@@ -3,7 +3,6 @@ import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 from models.database import get_db, DecisionMaker, Lead
 from models.schemas import (
@@ -14,14 +13,14 @@ from models.schemas import (
 from services import enrichment_service
 from services.decision_finder import find_decision_makers
 from services.providers import lusha, lusha_prospecting
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from routers.auth import get_or_create_profile
 from routers.extension import _lusha_key_utilizavel
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["enrichment"])
-limiter = Limiter(key_func=rate_limit_key)
 
 
 @router.post("/enrich", response_model=EnrichResponse)
