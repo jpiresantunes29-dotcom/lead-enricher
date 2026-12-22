@@ -319,12 +319,27 @@ async function loadContact(id,silencioso=false){
   }
 }
 
+/* Número sem WhatsApp abre um convite por SMS: só celular, e só se ninguém disse que não tem. */
+function zapDe(p){
+  const n=(p?.phone||'').replace(/\D/g,'');
+  return p?.whatsapp!==false&&(n.startsWith('55')?/^55\d{2}9\d{8}$/.test(n):n.length>7)?'https://wa.me/'+n:'';
+}
+function contactZap(){
+  const caixa=document.getElementById('contact-zap');
+  if(caixa&&_contact.can_edit&&_contact.whatsapp==null)caixa.hidden=false;
+}
+async function contactZapResposta(valor){
+  const id=_contact.id;
+  try{await contactApi('/'+id,'PATCH',{whatsapp:valor});await loadContact(id,true);dealNotice(valor===null?'Resposta apagada.':valor?'WhatsApp confirmado.':'O botão de WhatsApp saiu.');}
+  catch(e){if(e.message!=='not_authenticated')dealNotice(e.message,true);}
+}
+
 function renderContact(){
   const c=_contact,livre=!c.opted_out_at;
   const linha=(rotulo,valor)=>valor?`<div><dt>${rotulo}</dt><dd>${valor}</dd></div>`:'';
   const canais=!livre?'':[
     c.phone&&`<a class="btn-outline" href="tel:${esc(c.phone)}">Ligar</a>`,
-    c.phone&&`<a class="btn-outline" href="https://wa.me/${esc(c.phone.replace(/\D/g,''))}" target="_blank" rel="noopener">WhatsApp</a>`,
+    zapDe(c)&&`<a class="btn-outline" href="${esc(zapDe(c))}" target="_blank" rel="noopener" onclick="contactZap()">WhatsApp</a>`,
     c.email&&`<a class="btn-outline" href="mailto:${encodeURIComponent(c.email)}">E-mail</a>`,
   ].filter(Boolean).join('');
   document.getElementById('contatos-body').innerHTML=`
@@ -332,7 +347,10 @@ function renderContact(){
     <article class="panel deal-detail">
       <header><h2>${esc(c.name)}</h2>${c.job_title?`<p>${esc(c.job_title)}</p>`:''}</header>
       ${livre?'':`<p class="deal-result perdido">Pediu para não receber contato em ${dealWhen(c.opted_out_at)}.</p>`}
-      <div class="deal-actions"><button type="button" class="btn-primary" onclick="openDealForm({contact:_contact})">Criar negócio</button>${canais}</div>
+      <div class="deal-actions"><button type="button" class="btn-primary" onclick="openDealForm({contact:_contact})">Criar negócio</button>${canais}${livre?'<button type="button" class="btn-outline" onclick="usarModelo({contactId:_contact.id},_contact)">Usar modelo</button>':''}</div>
+      ${c.phone&&c.whatsapp===false?`<p class="muted">Este número não tem WhatsApp.${c.can_edit?' <button type="button" class="btn-link" onclick="contactZapResposta(null)">Corrigir</button>':''}</p>`:''}
+      <div id="contact-zap" class="deal-actions" role="group" aria-label="Este número tinha WhatsApp?" hidden><span>Tinha WhatsApp?</span>
+        <button type="button" class="btn-outline" onclick="contactZapResposta(true)">Sim</button><button type="button" class="btn-outline" onclick="contactZapResposta(false)">Não</button></div>
       ${ownerAndTags('contact')}
       <dl class="contact-data">
         ${linha('Empresa',c.lead&&`<button type="button" class="btn-link" onclick="loadLeadIntoView(${c.lead.id})">${esc(c.lead.name)}</button>`)}
@@ -486,4 +504,15 @@ function chosenPerson(form){
   if(!txt)return null;
   if(!_pessoas.has(txt))throw _campoInvalido('contact','Escolha uma pessoa da lista ou deixe o campo vazio.');
   return _pessoas.get(txt);
+}
+
+/* ══════ MODELO DE MENSAGEM ══════ */
+/* Abre o e-mail ou o WhatsApp da própria pessoa com o texto; quem envia é ela. */
+function usarModelo(alvo,pessoa){
+  messageTemplatePicker({...alvo,aoEscolher:m=>{
+    const e=encodeURIComponent;
+    if(m.channel==='email'&&pessoa?.email)location.href=`mailto:${e(pessoa.email)}?subject=${e(m.subject)}&body=${e(m.body)}`;
+    else if(m.channel==='whatsapp'&&zapDe(pessoa))window.open(`${zapDe(pessoa)}?text=${e(m.body)}`,'_blank','noopener');
+    else dealNotice('Esta pessoa não tem esse meio de contato.',true);
+  }});
 }

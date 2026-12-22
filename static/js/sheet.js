@@ -48,7 +48,7 @@ async function loadSheet(opts = {}) {
     if (!resp.ok) { body.innerHTML = '<div class="panel"><div class="muted-box">Não foi possível carregar. Tente de novo.</div></div>'; return; }
     const data = await resp.json();
     _sh.loaded = true;
-    _sh.batch = data.batch; _sh.batches = data.batches;
+    _sh.batch = data.batch || (params.get('batch_id') === 'all' ? { id: 'all' } : null); _sh.batches = data.batches;
     _sh.columns = data.columns; _sh.system = data.system_columns;
     _sh.rows = data.rows; _sh.total = data.total;
     _sh.pendingIds = data.pending_ids; _sh.enrichable = data.enrichable;
@@ -151,7 +151,7 @@ function shEmptyState() {
 }
 
 function shToolbar() {
-  const batchOpts = _sh.batches.map(b =>
+  const batchOpts = `<option value="all" ${_sh.batch?.id === 'all' ? 'selected' : ''}>Todas as empresas</option>` + _sh.batches.map(b =>
     `<option value="${b.id}" ${_sh.batch && b.id === _sh.batch.id ? 'selected' : ''}>
       ${esc(b.filename || 'planilha')} · ${b.row_count} linhas</option>`).join('');
   const filters = [['', 'Todas'], ['pending', 'A analisar'], ['enriched', 'Analisadas'], ['failed', 'Sem dados']];
@@ -191,7 +191,7 @@ function shToolbar() {
 function shBindGrid() {
   const $ = id => document.getElementById(id);
   $('sh-batch')?.addEventListener('change', e => {
-    _sh.batch = _sh.batches.find(b => b.id === e.target.value) || null;
+    _sh.batch = e.target.value === 'all' ? { id: 'all' } : _sh.batches.find(b => b.id === e.target.value) || null;
     loadSheet({ page: 1 });
   });
   let qTimer = null;
@@ -378,7 +378,7 @@ async function addSheetRow() {
   try {
     const resp = await authFetch('/api/sheet/row', {
       method: 'POST',
-      body: JSON.stringify({ batch_id: _sh.batch ? _sh.batch.id : null, values: {} }),
+      body: JSON.stringify({ batch_id: _sh.batch && _sh.batch.id !== 'all' ? _sh.batch.id : null, values: {} }),
     });
     if (!resp.ok) { shToast('Não foi possível criar a linha.'); return; }
     await loadSheet({ page: Math.ceil((_sh.total + 1) / _sh.perPage) });

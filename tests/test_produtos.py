@@ -1,8 +1,11 @@
 """Produtos e orçamentos: caminho inteiro, cálculo, numeração, isolamento e recusas."""
+import io
+import json
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -289,3 +292,108 @@ def test_excluir_o_negocio_apaga_os_orcamentos(como, db):
     _ok(ana.delete(f"/api/deals/{deal}"), 204)
     assert ana.get(f"/api/quotes/{o['id']}").status_code == 404
     assert db.query(Quote).count() == 0 and db.query(QuoteItem).count() == 0
+
+
+# ── Categoria ────────────────────────────────────────────────────────────────
+def test_categoria_sugere_filtra_e_reaproveita_a_escrita(como):
+    ana = como(ANA)
+    a = _produto(ana, name="Suco", category="  Bebidas  ")
+    b = _produto(ana, name="Água", category="BEBIDAS")
+    _produto(ana, name="Solto", category=" ")
+    assert (a["category"], b["category"]) == ("Bebidas", "Bebidas")
+    assert _ok(ana.get("/api/products/categories")) == {"categories": ["Bebidas"]}
+    assert _ok(ana.get("/api/products?category=Bebidas"))["total"] == 2
+    assert _ok(ana.patch(f"/api/products/{a['id']}", json={"category": ""}))["category"] is None
+    assert ana.post("/api/products", json={"name": "x", "category": "a" * 61}).status_code == 422
+    assert _ok(como(BIA).get("/api/products/categories")) == {"categories": []}
+
+
+# ── Importar e exportar ──────────────────────────────────────────────────────
+def _importar(c, conteudo, mapping, duplicates="skip", nome="p.csv"):
+    return c.post("/api/products/import/commit",
+                  files={"file": (nome, conteudo, "application/octet-stream")},
+                  data={"mapping": json.dumps(mapping), "duplicates": duplicates})
+
+
+COLUNAS = {"name": 0, "code": 1, "price": 2, "category": 3, "kind": 4}
+CSV = ("Nome;Código;Preço;Categoria;Tipo\n"
+       "Novo nome;a1;1.234,56;bebidas;Serviço\n"
+       "Outro;B2;10,5;;\n"
+       "Repetido;b2;1;;\n"
+       ";C3;5;;\n"
+       "Caro;D4;doze;;\n"
+       "Estranho;E5;1;;combo\n").encode("utf-8-sig")
+
+
+def test_importar_previa_sugere_colunas(como):
+    r = _ok(como(ANA).post("/api/products/import/preview", files={"file": ("p.csv", CSV)}))
+    assert r["mapping"] == COLUNAS and r["total"] == 6 and r["rows"][0][2] == "1.234,56"
+
+
+@pytest.mark.parametrize("modo,esperado", [
+    ("skip", {"created": 1, "updated": 0, "skipped": 1}),
+    ("update", {"created": 1, "updated": 1, "skipped": 0}),
+])
+def test_importar_codigo_repetido_e_erros_por_linha(como, modo, esperado):
+    ana = como(ANA)
+    _produto(ana, name="Antigo", code="A1", description="Fica", category="Bebidas")
+    r = _ok(_importar(ana, CSV, COLUNAS, modo))
+    assert {k: r[k] for k in esperado} == esperado
+    assert [e["row"] for e in r["errors"]] == [4, 5, 6, 7]
+    produtos = {p["code"]: p for p in _ok(ana.get("/api/products"))["products"]}
+    assert produtos["B2"]["price_cents"] == 1050
+    antigo = produtos["A1"]
+    if modo == "skip":
+        assert (antigo["name"], antigo["price_cents"]) == ("Antigo", 1000)
+    else:
+        assert (antigo["name"], antigo["price_cents"], antigo["kind"], antigo["category"],
+                antigo["description"]) == ("Novo nome", 123456, "service", "Bebidas", "Fica")
+
+
+def test_importar_xlsx_com_numero_e_so_codigo_e_preco(como):
+    ana = como(ANA)
+    _produto(ana, name="Antigo", code="A1")
+    livro = Workbook()
+    for linha in (["Código", "Preço"], ["A1", 1.125], ["Z9", 3]):
+        livro.active.append(linha)
+    arquivo = io.BytesIO()
+    livro.save(arquivo)
+    r = _ok(_importar(ana, arquivo.getvalue(), {"code": 0, "price": 1}, "update", "p.xlsx"))
+    assert (r["updated"], r["created"], r["errors"][0]["message"]) == (1, 0, "Falta o nome.")
+    assert _ok(ana.get("/api/products"))["products"][0]["price_cents"] == 113
+
+
+@pytest.mark.parametrize("mapping", [{}, {"price": 0}, {"name": 9}, {"name": "0"}, {"x": 0}, []])
+def test_importar_mapeamento_invalido(como, mapping):
+    assert _importar(como(ANA), CSV, mapping).status_code == 422
+
+
+def test_importar_so_admin_e_so_na_propria_equipe(como, db):
+    ana = como(ANA)
+    _produto(ana, code="A1")
+    bia = como(BIA)
+    r = _ok(_importar(bia, CSV, COLUNAS, "update"))
+    assert r["updated"] == 0 and r["created"] == 2
+    assert _ok(como(ANA).get("/api/products"))["total"] == 1
+    como(ANA)
+    db.add(Member(user_id="caio", org_id=db.get(Member, ANA).org_id, role="seller"))
+    db.commit()
+    caio = como("caio")
+    assert _importar(caio, CSV, COLUNAS).status_code == 403
+    assert caio.post("/api/products/import/preview",
+                     files={"file": ("p.csv", CSV)}).status_code == 403
+
+
+def test_exportar_neutraliza_formula_e_volta_na_importacao(como):
+    ana = como(ANA)
+    _produto(ana, name="=1+1", code="X", price_cents=123456, category="@cat")
+    resposta = ana.get("/api/products/export.csv")
+    assert resposta.status_code == 200
+    texto = resposta.content.decode("utf-8-sig")
+    assert "'=1+1;X;'@cat;Produto;un;1234,56;;sim" in texto
+    assert "=1+1" not in como(BIA).get("/api/products/export.csv").text
+    colunas = {"name": 0, "code": 1, "category": 2, "price": 5}
+    r = _ok(_importar(como(ANA), resposta.content, colunas, "update"))
+    assert r["updated"] == 1 and r["errors"] == []
+    p = _ok(como(ANA).get("/api/products"))["products"][0]
+    assert (p["name"], p["category"], p["price_cents"]) == ("=1+1", "@cat", 123456)

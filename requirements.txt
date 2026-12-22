@@ -19,3 +19,5 @@ slowapi>=0.1.9
 # FastAPI exige isto para rotas com Form()/UploadFile (routers/imports.py) —
 # so vinha como dependencia opcional, ausente do ambiente serverless.
 python-multipart>=0.0.9
+# Avisos no computador da pessoa (Web Push).
+pywebpush>=2.0.0

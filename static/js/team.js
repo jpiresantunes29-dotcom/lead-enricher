@@ -290,25 +290,26 @@ function _inviteMostrar(c,codigo){
   _inviteCartao(`Convite para ${esc(c.org)}`,`
     <p><strong>${autor}</strong> convidou você para a equipe <strong>${esc(c.org)}</strong> como <strong>${TEAM_ROLES[c.role].toLowerCase()}</strong>.</p>
     ${c.blocked?`<p role="alert">${esc(c.blocked)}</p><div class="deal-actions">${_inviteSair}</div>`
-      :`${c.leaving?`<p>Você sai de “${esc(c.leaving)}”, que não tem negócios, contatos, produtos nem orçamentos. O que você ajustou lá, como funil e etiquetas, não vem junto. As empresas que você analisou continuam com você.</p>`:''}
+      :`${c.leaving?`<p>Você sai de “${esc(c.leaving)}”, que não tem negócios, contatos, produtos nem orçamentos. O que você ajustou lá, como funil e etiquetas, não vem junto.</p>`:''}
+        ${c.companies_notice?`<p><strong>${esc(c.companies_notice)}</strong></p>`:''}
         <p>Se você não conhece esta pessoa ou a empresa, não aceite.</p>
         <p class="deal-error" role="alert" hidden></p>
-        <div class="deal-actions"><button type="button" class="btn-primary" data-aceitar>Entrar na equipe</button>${_inviteSair}</div>`}`);
+        <div class="deal-actions"><button type="button" class="btn-primary" data-aceitar data-compartilha="${c.companies_notice?1:''}">${c.companies_notice?'Entrar e compartilhar as empresas':'Entrar na equipe'}</button>${_inviteSair}</div>`}`);
   const corpo=document.getElementById('convite-body');
   corpo.querySelector('h2').focus();
   corpo.querySelector('[data-aceitar]')?.addEventListener('click',e=>_inviteAceitar(e.currentTarget,codigo));
 }
 
 async function _inviteAceitar(botao,codigo){
-  const erro=document.querySelector('#convite-body .deal-error');
+  const erro=document.querySelector('#convite-body .deal-error'),rotulo=botao.textContent;
   erro.hidden=true;botao.disabled=true;botao.textContent='Entrando…';
   try{
-    await teamApi('/invite/accept','POST',{code:codigo});
+    await teamApi('/invite/accept','POST',{code:codigo,share_companies:!!botao.dataset.compartilha});
     // Recarrega tudo: as telas abertas ainda guardam dados da organização anterior.
     history.replaceState(null,'',location.pathname+'#inicio');
     location.reload();
   }catch(e){
-    botao.disabled=false;botao.textContent='Entrar na equipe';
+    botao.disabled=false;botao.textContent=rotulo;
     if(e.message==='not_authenticated')return;
     erro.textContent=e.message;erro.hidden=false;
   }

@@ -6,13 +6,16 @@ segue funcionando.
 import os
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from models.database import get_db, Lead, Activity, CRMConnection
 from middleware.auth import get_current_user
+from middleware.limites import limiter
+from routers.deals import membro_atual
 from services import ai_insights, crypto, instalacao
 from services.crm import webhook as crm_webhook
+from services.empresas import empresa_visivel
 from services import email_verifier
 from services.providers import hunter
 
@@ -22,7 +25,7 @@ router = APIRouter(prefix="/api", tags=["integrations"])
 
 
 def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
-    lead = db.query(Lead).filter(Lead.id == lead_id, Lead.user_id == user_id).first()
+    lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
@@ -67,32 +70,49 @@ def integrations_status(
     return payload
 
 
-@router.post("/leads/{lead_id}/ai-summary")
+@router.post("/leads/{lead_id}/ai-summary", dependencies=[Depends(membro_atual)])
+@limiter.limit("20/minute")
 def ai_summary(
+    request: Request,
     lead_id: int,
     force: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Resumo executivo pré-ligação. Cacheado no lead; force=true regenera."""
-    if not ai_insights.is_configured():
-        raise HTTPException(status_code=503, detail="IA não configurada (GROQ_API_KEY ausente).")
+    """
+    Resumo da empresa. Guardado no lead; force=true gera outro.
 
+    O guardado vale mesmo com a IA desligada e sai limpo: os antigos tinham
+    asteriscos e lista de abordagem, e são corrigidos na primeira leitura.
+    """
     user_id = current_user.get("sub")
     lead = _get_user_lead(db, lead_id, user_id)
     if lead.ai_summary and not force:
-        return {"summary": lead.ai_summary, "cached": True}
+        guardado = ai_insights.limpar_resumo(lead.ai_summary)
+        if guardado:
+            if guardado != lead.ai_summary:
+                lead.ai_summary = guardado
+                db.commit()
+            return {"summary": guardado, "cached": True}
 
-    summary = ai_insights.generate_summary(lead, list(lead.decision_makers))
+    if not ai_insights.is_configured():
+        raise HTTPException(status_code=503, detail="A IA não está configurada neste servidor.")
+    if not ai_insights.tem_dados(lead):
+        raise HTTPException(
+            status_code=422,
+            detail="Ainda não há dados suficientes para resumir esta empresa.",
+        )
+
+    summary = ai_insights.generate_summary(lead)
     if not summary:
-        raise HTTPException(status_code=502, detail="Falha ao gerar resumo. Tente novamente.")
+        raise HTTPException(status_code=502, detail="Não foi possível gerar o resumo. Tente de novo.")
 
     lead.ai_summary = summary
     db.commit()
     return {"summary": summary, "cached": False}
 
 
-@router.post("/leads/{lead_id}/push")
+@router.post("/leads/{lead_id}/push", dependencies=[Depends(membro_atual)])
 def push_to_crm(
     lead_id: int,
     db: Session = Depends(get_db),

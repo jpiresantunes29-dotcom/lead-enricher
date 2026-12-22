@@ -374,6 +374,7 @@ async function loadDeal(id,silencioso=false){
 
 function dealEventText(ev){
   const d=ev.detail||{};
+  if(ev.kind==='quote')return d.action==='viewed'?`O cliente abriu o orçamento nº ${d.number}`:`${d.by} ${d.action==='approved'?'aprovou':'recusou'} o orçamento nº ${d.number}`;
   if(ev.kind==='created')return `Negócio criado em ${d.stage||'uma etapa'}`;
   if(ev.kind==='moved')return `Mudou de ${d.from} para ${d.to}`;
   if(ev.kind==='won')return 'Negócio ganho';
@@ -504,6 +505,7 @@ function renderDeal(){
       ${ownerAndTags('deal')}
       ${situacao}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
+      ${n.contact?'<div class="deal-actions"><button type="button" class="btn-outline" onclick="usarModelo({dealId:_deal.id},_deal.contact)">Usar modelo</button></div>':''}
       <div class="deal-actions">${acoes}</div>
       ${n.can_edit?dealComposer():''}
       ${typeof dealQuotesHtml==='function'?dealQuotesHtml(n):''}

@@ -9,9 +9,11 @@ from sqlalchemy.orm import Session
 
 from models.database import get_db, utcnow, Lead, Activity, HIDDEN_LEAD_STATUSES
 from services.atividades import sem_negocio_encerrado
+from services.empresas import visiveis
 from middleware.auth import get_current_user
+from routers.deals import membro_atual
 
-router = APIRouter(prefix="/api", tags=["dashboard"])
+router = APIRouter(prefix="/api", tags=["dashboard"], dependencies=[Depends(membro_atual)])
 
 _CONTACT_OUTCOMES = ("talked", "meeting_scheduled")
 
@@ -22,6 +24,7 @@ def dashboard_metrics(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    """Empresas são as da equipe; ligações, reuniões e pendências, as da própria pessoa."""
     user_id = current_user.get("sub")
     # Tudo em UTC com fuso explícito: as colunas de data são timezone-aware
     # (models.database.utcnow) e misturar naive com aware aqui trocava o
@@ -29,7 +32,7 @@ def dashboard_metrics(
     now = utcnow()
     cutoff = now - timedelta(days=days)
 
-    leads_q = db.query(Lead).filter(Lead.user_id == user_id, Lead.created_at >= cutoff)
+    leads_q = db.query(Lead).filter(visiveis(user_id), Lead.created_at >= cutoff)
     leads_pesquisados = leads_q.count()
 
     calls_q = db.query(Activity).filter(
@@ -45,7 +48,7 @@ def dashboard_metrics(
 
     funil = dict(
         db.query(Lead.stage, func.count(Lead.id))
-        .filter(Lead.user_id == user_id, Lead.status.notin_(HIDDEN_LEAD_STATUSES))
+        .filter(visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
         .group_by(Lead.stage)
         .all()
     )

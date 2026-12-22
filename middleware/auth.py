@@ -35,6 +35,8 @@ from jose import JWTError, jwt
 from jose.exceptions import ExpiredSignatureError
 from slowapi.util import get_remote_address
 
+from services import mfa
+
 logger = logging.getLogger(__name__)
 
 _security = HTTPBearer()
@@ -468,7 +470,7 @@ def decode_jwt(token: str) -> dict:
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Security(_security),
 ) -> dict:
-    return decode_jwt(credentials.credentials or "")
+    return mfa.exigir(decode_jwt(credentials.credentials or ""))
 
 
 # ── Diagnóstico ──────────────────────────────────────────────────────────────

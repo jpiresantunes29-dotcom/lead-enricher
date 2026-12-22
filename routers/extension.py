@@ -28,7 +28,10 @@ from models.schemas import (
     RevealRequest, RevealResponse, SaveRequest,
 )
 from routers.auth import get_or_create_profile
+from routers.deals import _exigir_ativo
 from services._utils import normalize_domain
+from services.empresas import empresa_visivel, visiveis
+from services.orgs import membro_do_usuario
 from services.people import company_lookup, optout, repository as repo, waterfall
 from services.people import email_patterns as ep
 from services.people.identity import extract_title, linkedin_slug as norm_slug, parse_headline
@@ -240,7 +243,7 @@ def resolve(
             needs_domain=not domain,
         )
 
-    prev = waterfall.preview(db, person)
+    prev = waterfall.preview(db, person, _pagos(db, user_id, person))
     already = _recent_reveal(db, user_id, person.id) is not None
     db.commit()
 
@@ -276,6 +279,27 @@ def _recent_reveal(db: Session, user_id: str, person_id: int) -> Optional[Reveal
     )
 
 
+def _pagos(db: Session, user_id: str, person: Person) -> Optional[dict]:
+    """O que esta pessoa já pagou para ver deste contato. Dos outros, nada."""
+    minhas = (db.query(Reveal.contacts, Reveal.provider_chain)
+              .filter(Reveal.user_id == user_id, Reveal.person_id == person.id)
+              .order_by(Reveal.id.desc()).all())
+    guardado = next((contatos for contatos, _ in minhas if contatos), None)
+    if guardado:
+        return guardado
+    # Revelação de antes de `contacts` existir: o dado ficou na base comum.
+    if not any(repo.PAGO in (caminho or []) for _, caminho in minhas):
+        return None
+    antigos = {
+        "emails": [{"email": e.email, "status": e.status, "confidence": e.confidence}
+                   for e in person.emails if e.source == repo.PAGO],
+        "phones": [{"e164": p.e164, "formatted": p.formatted, "type": p.type,
+                    "confidence": p.confidence}
+                   for p in person.phones if p.source == repo.PAGO],
+    }
+    return antigos if antigos["emails"] or antigos["phones"] else None
+
+
 @router.post("/reveal", response_model=RevealResponse)
 @limiter.limit("40/minute")
 def reveal(
@@ -304,6 +328,7 @@ def reveal(
         # Só chega preenchida se este usuário conectou a própria conta Lusha.
         # A coluna decifra sozinha na leitura (SegredoCriptografado).
         lusha_api_key=_lusha_key_utilizavel(profile),
+        pagos=_pagos(db, user_id, person),
     )
 
     if result["blocked"]:
@@ -323,6 +348,7 @@ def reveal(
         found_email=result["found_email"],
         found_phone=result["found_phone"],
         provider_chain=result["chain"],
+        contacts=result.get("paid"),
         cost_usd=0.0,
     ))
     db.commit()
@@ -345,7 +371,7 @@ def reveal(
         message=message,
         person_id=person.id,
         full_name=person.full_name,
-        title=person.title,
+        title=result.get("title") or person.title,
         company_name=person.company_name_raw,
         company_domain=person.company_domain,
         emails=result["emails"],
@@ -368,6 +394,7 @@ def company_context(
 ):
     user_id = current_user.get("sub")
     get_or_create_profile(db, user_id)
+    _exigir_ativo(membro_do_usuario(db, user_id))
 
     domain = normalize_domain(body.domain or "")
     if not domain:
@@ -408,7 +435,7 @@ def company_context(
     pattern_row = ep.get_pattern(db, domain)
     lead = (
         db.query(Lead)
-        .filter(Lead.user_id == user_id, Lead.domain == domain)
+        .filter(visiveis(user_id), Lead.domain == domain)
         .order_by(Lead.created_at.desc())
         .first()
     )
@@ -444,22 +471,32 @@ def save_to_pipeline(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_ext_user),
 ):
-    """Joga a pessoa revelada dentro da pipeline do usuário (Lead + DecisionMaker)."""
+    """Joga a pessoa revelada dentro da pipeline da equipe (Lead + DecisionMaker)."""
     user_id = current_user.get("sub")
     get_or_create_profile(db, user_id)
+    _exigir_ativo(membro_do_usuario(db, user_id))
 
     person = db.query(Person).filter(Person.id == body.person_id).first()
     if not person:
         raise HTTPException(status_code=404, detail="Pessoa não encontrada.")
+    # O número da pessoa é sequencial: sem ter revelado, não se levam os contatos dela.
+    revelou = db.query(Reveal.id).filter(
+        Reveal.user_id == user_id, Reveal.person_id == person.id).first() is not None
+    contatos = waterfall._payload(db, person, [], True, _pagos(db, user_id, person))
+    if contatos["blocked"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Este contato pediu remoção da nossa base (LGPD) e não pode ser salvo.")
+    emails, telefones = (contatos["emails"], contatos["phones"]) if revelou else ([], [])
 
     domain = person.company_domain
     lead = None
     if body.lead_id:
-        lead = db.query(Lead).filter(Lead.id == body.lead_id, Lead.user_id == user_id).first()
+        lead = empresa_visivel(db, user_id, body.lead_id)
     if not lead and domain:
         lead = (
             db.query(Lead)
-            .filter(Lead.user_id == user_id, Lead.domain == domain)
+            .filter(visiveis(user_id), Lead.domain == domain)
             .order_by(Lead.created_at.desc())
             .first()
         )
@@ -481,28 +518,31 @@ def save_to_pipeline(
         db.add(lead)
         db.flush()
 
-    best_email = repo.best_email(person)
-    best_phone = repo.best_phone(person)
     existing = (
         db.query(DecisionMaker)
         .filter(DecisionMaker.lead_id == lead.id, DecisionMaker.name == person.full_name)
         .first()
     )
     dm = existing or DecisionMaker(lead_id=lead.id, name=person.full_name)
-    dm.title_found = person.title or person.headline
+    dm.title_found = contatos["title"] or person.headline
     dm.title_searched = person.title
     dm.linkedin_url = (f"https://www.linkedin.com/in/{person.linkedin_slug}"
                        if person.linkedin_slug else None)
     dm.snippet = (body.note or f"Capturado pela extensão em {person.company_name_raw or person.company_domain or 'LinkedIn'}.")[:500]
-    dm.probable_emails = [
-        {"email": e.email, "status": e.status, "confidence": e.confidence}
-        for e in repo.sorted_emails(person)[:4]
+    # A ficha é da equipe: captura sem telefone ou e-mail não apaga o que um
+    # colega já tinha anotado para o mesmo contato.
+    anotados = [e for e in (dm.probable_emails or [])
+                if isinstance(e, dict) and e.get("status") == "manual"]
+    dm.probable_emails = anotados + [
+        {"email": e["email"], "status": e["status"], "confidence": e["confidence"]}
+        for e in emails[:4]
+        if e["email"] not in {a.get("email") for a in anotados}
     ]
     dm.match_confidence = (
-        "high" if best_email and (best_email.confidence or 0) >= 85
-        else "medium" if best_email else "low"
+        "high" if emails and emails[0]["confidence"] >= 85
+        else "medium" if emails else "low"
     )
-    dm.phone = best_phone.formatted if best_phone else None
+    dm.phone = telefones[0]["formatted"] if telefones else dm.phone
     if not existing:
         db.add(dm)
 
