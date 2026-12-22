@@ -3047,3 +3047,68 @@ button.tier-badge:focus-visible,.tf-chip:focus-visible,.np-btn:focus-visible,.ag
 }
 .set-details>summary:hover{color:var(--accent)}
 .set-details[open]>summary{margin-bottom:6px}
+
+/* ══════════════ VIEW: NEGÓCIOS ══════════════ */
+/* Quadro reaproveita .kanban; aqui só o que é próprio de negócio. */
+.deal-tabs{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:var(--space-4)}
+.deal-tabs button{
+  display:flex;align-items:baseline;gap:var(--space-1);min-height:40px;
+  padding:var(--space-2) var(--space-3);
+  border:1px solid var(--border);border-radius:var(--radius-md);color:var(--text-2);
+}
+.deal-tabs button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-text)}
+.deal-tabs small{color:var(--text-2)}
+#view-negocios ul,#view-negocios ol{list-style:none;padding:0;margin:0}
+#view-negocios a.kb-name{display:block}
+.deal-value{font-weight:600;margin-top:var(--space-1);font-variant-numeric:tabular-nums}
+.deal-move select{width:100%;margin-top:var(--space-2);height:32px}
+.deal-move select,.deal-dialog input,.deal-dialog select{
+  padding:0 var(--space-2);border:1px solid var(--border-input);
+  border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font:inherit;
+}
+.deal-skel{height:88px;margin-bottom:var(--space-2);border-radius:var(--radius-md);background:var(--surface-2)}
+.deal-skel.curto{height:20px;width:60%}
+.deal-notice{
+  margin-bottom:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--radius-md);
+  border:1px solid var(--ok-border);background:var(--ok-bg);color:var(--ok);
+}
+.deal-notice.erro{border-color:var(--err-border);background:var(--err-bg);color:var(--err)}
+.deal-detail{margin-top:var(--space-3);padding:var(--space-5);display:grid;gap:var(--space-4);max-width:860px}
+.deal-detail h2{overflow-wrap:anywhere}
+.deal-detail .deal-value{font-size:20px}
+.deal-detail p{color:var(--text-2)}
+.deal-detail .deal-result{padding:var(--space-2) var(--space-3);border-radius:var(--radius-md);overflow-wrap:anywhere}
+.deal-detail .ganho{background:var(--ok-bg);color:var(--ok)}
+.deal-detail .perdido{background:var(--err-bg);color:var(--err)}
+.deal-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:var(--space-1)}
+.deal-steps button{
+  width:100%;min-height:40px;padding:var(--space-2);
+  background:var(--surface-2);color:var(--text-2);border-radius:var(--radius-sm);
+}
+.deal-steps button.feita{background:var(--accent-bg);color:var(--accent-text)}
+.deal-steps button[aria-current]{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.deal-steps button:disabled{cursor:default}
+.deal-actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.deal-danger{color:var(--err)}
+.deal-danger-fill,.deal-danger-fill:hover{background:var(--err);color:var(--bg)}
+.deal-events li{
+  display:flex;justify-content:space-between;gap:var(--space-3);
+  padding:var(--space-2) 0;border-top:1px solid var(--border);
+}
+.deal-events span{overflow-wrap:anywhere;min-width:0}
+.deal-events time{color:var(--text-2);white-space:nowrap}
+.deal-dialog{
+  width:min(440px,calc(100vw - 32px));margin:auto;padding:var(--space-5);
+  border:1px solid var(--border-2);border-radius:var(--radius-lg);
+  background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);
+}
+.deal-dialog::backdrop{background:var(--overlay)}
+.deal-dialog form,.deal-dialog label{display:grid;gap:var(--space-1)}
+.deal-dialog form{gap:var(--space-4)}
+.deal-dialog input,.deal-dialog select{height:40px;width:100%}
+.deal-dialog [aria-invalid="true"]{border-color:var(--err)}
+.deal-error{color:var(--err)}
+.deal-from-lead{margin:var(--space-3) 0}
+.deal-tabs button:focus-visible,.deal-steps button:focus-visible,.deal-move select:focus-visible,
+.deal-dialog :focus-visible,#view-negocios a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

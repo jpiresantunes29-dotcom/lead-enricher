@@ -377,7 +377,7 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id))document.getElementById(id).classList.remove('open');}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','lote','import','sheet','dashboard','pipeline','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','lote','import','sheet','dashboard','pipeline','negocios','agenda','followups','conversas','chat','history','settings'];
 
 function nav(route){
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
@@ -402,6 +402,10 @@ const VIEW_META={
   sheet:{
     title:'Planilha',
     sub:'Suas colunas e as que descobrimos, lado a lado.',
+  },
+  negocios:{
+    title:'Negócios',
+    sub:'Suas vendas em andamento, por etapa.',
   },
   pipeline:{
     title:'Pipeline',
@@ -463,6 +467,12 @@ function applyRoute(){
     if(id)openLead(id);
     return;
   }
+  if(/^negocio-\d+$/.test(h)&&typeof loadDeal==='function'){
+    if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
+    showView('negocios');
+    loadDeal(Number(h.slice(8)));
+    return;
+  }
   if(!ROUTES.includes(h))h='';
   if(h&&!_profile){
     _pendingRoute=h;
@@ -477,6 +487,7 @@ function applyRoute(){
   else if(h==='sheet'&&typeof loadSheet==='function')loadSheet();
   else if(h==='dashboard')loadDashboard();
   else if(h==='pipeline')loadPipeline();
+  else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
   else if(h==='agenda')loadAgenda();
   else if(h==='followups')loadFollowups();
   else if(h==='conversas')loadConversas();
@@ -1253,6 +1264,7 @@ function renderResult(data){
     </details>
     <div id="call-feedback" class="call-feedback call-feedback-out"></div>
     <div class="ai-box" id="ai-box" style="display:none"></div>
+    <button type="button" class="btn-outline deal-from-lead" data-deal-lead="${esc(data.company_name||data.domain||'')}" onclick="dealFromLead()">Criar negócio</button>
     <section class="note-box" aria-label="Notas">
       <div class="note-head"><h4>Notas</h4><button type="button" class="note-add" id="note-add" onclick="addLeadNote()">+ Adicionar nota</button></div>
       <textarea id="note-text" class="note-text" rows="3" placeholder="Escreva uma nota sobre esta empresa…" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter')addLeadNote()"></textarea>
