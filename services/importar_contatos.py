@@ -5,6 +5,8 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from models.database import HIDDEN_LEAD_STATUSES, Contact, Lead, Member
+from services.cadastros import conferidor
+from services.campos import ErroDeCampo, valores_da_linha
 from services.contatos import (
     AVISO_BLOQUEIO, DadosDoContato, chaves_de_duplicado, nome_comparavel, novo_contato,
 )
@@ -105,23 +107,30 @@ def _chaves_da_linha(dados: DadosDoContato) -> set:
 
 
 def importar(db: Session, membro: Member, linhas: list, colunas: dict,
-             base_legal: str, pular_repetidos: bool) -> dict:
+             base_legal: str, pular_repetidos: bool, personalizados: list = ()) -> dict:
+    conferir_origem = conferidor(db, membro.org_id, "source")
     empresas = _empresas(db, membro) if "company" in colunas else {}
     validas, erros, sem_empresa = [], [], 0
     for numero, valores in linhas:
         dados = {campo: _valor(campo, valores[i]) for campo, i in colunas.items()}
         empresa = dados.pop("company", "")
         dados["source"] = dados.get("source") or "Importação"
+        textos = {c.removeprefix("custom."): dados.pop(c)
+                  for c in list(dados) if c.startswith("custom.")}
         if not dados.get("name"):
             erros.append({"row": numero, "message": "Falta o nome."})
             continue
         try:
-            validas.append((numero, DadosDoContato(**dados, legal_basis=base_legal), empresa))
+            pessoa = DadosDoContato(**dados, legal_basis=base_legal)
+            pessoa.source = conferir_origem(pessoa.source)
+            validas.append((numero, pessoa, empresa, valores_da_linha(personalizados, textos)))
         except ValidationError as erro:
             erros.append({"row": numero, "message": _motivo(erro)})
+        except ErroDeCampo as erro:
+            erros.append({"row": numero, "message": f"{erro.mensagem}."})
 
     bloqueados = optout.blocked_hashes(db, [
-        (tipo, valor) for _, d, _ in validas
+        (tipo, valor) for _, d, *_ in validas
         for tipo, valor in (("email", d.email), ("phone", d.phone)) if valor])
 
     conhecidas = set()
@@ -133,7 +142,7 @@ def importar(db: Session, membro: Member, linhas: list, colunas: dict,
             conhecidas |= chaves_de_duplicado(contato._asdict())
 
     novos, pulados = [], 0
-    for numero, dados, empresa in validas:
+    for numero, dados, empresa, custom in validas:
         if any(valor and optout.hash_value(tipo, valor) in bloqueados
                for tipo, valor in (("email", dados.email), ("phone", dados.phone))):
             erros.append({"row": numero, "message": AVISO_BLOQUEIO})
@@ -145,7 +154,9 @@ def importar(db: Session, membro: Member, linhas: list, colunas: dict,
             conhecidas |= chaves_de_duplicado(dados.model_dump())
         lead_id = empresas.get(_chave_da_empresa(empresa)) if empresa else None
         sem_empresa += bool(empresa and lead_id is None)
-        novos.append(novo_contato(membro, dados, lead_id))
+        novo = novo_contato(membro, dados, lead_id)
+        novo.custom = custom
+        novos.append(novo)
 
     db.add_all(novos)
     db.commit()

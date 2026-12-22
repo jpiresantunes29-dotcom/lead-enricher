@@ -6,21 +6,25 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Query as Consulta, Session, joinedload, selectinload
 
 from middleware.auth import get_current_user
 from models.database import (
-    Activity, Contact, Deal, DealEvent, Lead, Member, Org, Pipeline, Quote, QuoteItem, Stage, get_db, utcnow,
+    Activity, Contact, Deal, DealEvent, Lead, Member, Org, Pipeline, Quote, QuoteItem, Stage, Tag,
+    deal_tags, get_db, utcnow,
 )
 from models.schemas import ActivityOut
 from services.atividades import ano_razoavel
 from services.busca import contem
+from services.cadastros import validar_opcao
+from services.campos import Valores, campos_para_tela, nomes_alterados, validar_campos
 from services.contatos import (
     AVISO_BLOQUEIO, DadosDoContato, buscar_duplicado, esta_bloqueado, novo_contato, opcional,
 )
 from services.empresas import empresa_parecida, nova_empresa, validar_site
 from services.entrada import sem_nulo, texto
-from services.equipe import atualizar_identidade
+from services.equipe import atualizar_identidade, membros_da_organizacao, nome_do_membro
+from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.orgs import etapas_padrao, membro_do_usuario
 
 router = APIRouter(prefix="/api", tags=["deals"])
@@ -35,6 +39,7 @@ Titulo = Annotated[str, Field(max_length=200), AfterValidator(texto)]
 Nome = Annotated[str, Field(max_length=120), AfterValidator(texto)]
 Motivo = Annotated[str, Field(max_length=300), AfterValidator(sem_nulo)]
 Centavos = Annotated[int, Field(ge=0, le=VALOR_MAXIMO)]
+Usuario = Annotated[str, Field(min_length=1, max_length=36), AfterValidator(sem_nulo)]
 
 
 class StageIn(BaseModel):
@@ -66,6 +71,7 @@ class DealCreate(BaseModel):
     contact_id: Optional[int] = None
     new_company: Optional[NovaEmpresa] = None
     new_contact: Optional[DadosDoContato] = None
+    custom: Optional[Valores] = None
     allow_duplicate: bool = False
 
     @model_validator(mode="after")
@@ -79,6 +85,7 @@ class DealUpdate(BaseModel):
     title: Optional[Titulo] = None
     value_cents: Optional[Centavos] = None
     contact_id: Optional[int] = None
+    custom: Optional[Valores] = None
 
 
 class DealMove(BaseModel):
@@ -93,9 +100,15 @@ class DealClose(BaseModel):
 
 class DealBulk(BaseModel):
     ids: List[int] = Field(min_length=1, max_length=LIMITE_DO_QUADRO)
-    action: Literal["move", "won", "lost", "open", "delete"]
+    action: Literal["move", "won", "lost", "open", "delete", "add_tags", "remove_tags", "set_owner"]
     to_stage_id: Optional[int] = None
     reason: Optional[Motivo] = None
+    tag_ids: List[int] = Field(default=[], max_length=20)
+    owner_id: Optional[Usuario] = None
+
+
+class OwnerChange(BaseModel):
+    owner_id: Usuario
 
 
 class DealActivity(BaseModel):
@@ -105,13 +118,17 @@ class DealActivity(BaseModel):
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
+def _exigir_ativo(membro: Member) -> None:
+    if not membro.active:
+        raise HTTPException(status_code=403, detail="Seu acesso a esta equipe foi desativado.")
+
+
 def membro_atual(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ) -> Member:
     membro = membro_do_usuario(db, current_user.get("sub"))
-    if not membro.active:
-        raise HTTPException(status_code=403, detail="Seu acesso a esta equipe foi desativado.")
+    _exigir_ativo(membro)
     if atualizar_identidade(membro, current_user):
         db.commit()
     return membro
@@ -143,12 +160,20 @@ def _negocio(db: Session, membro: Member, deal_id: int, editar: bool = False) ->
 
 
 def negocio_para_editar(db: Session, user_id: str, deal_id: int) -> Deal:
-    return _negocio(db, membro_do_usuario(db, user_id), deal_id, editar=True)
+    membro = membro_do_usuario(db, user_id)
+    _exigir_ativo(membro)
+    return _negocio(db, membro, deal_id, editar=True)
 
 
 def travar_organizacao(db: Session, membro: Member) -> None:
     """Enfileira criações e exclusões que dependem de contar o que já existe."""
-    db.query(Org.id).filter(Org.id == membro.org_id).with_for_update().one()
+    org_id = membro.org_id
+    db.query(Org.id).filter(Org.id == org_id).with_for_update().one()
+    # Na espera, a pessoa pode ter trocado de equipe ou perdido o acesso.
+    db.refresh(membro)
+    _exigir_ativo(membro)
+    if membro.org_id != org_id:
+        raise HTTPException(status_code=409, detail="Sua equipe mudou. Recarregue a página.")
 
 
 def _funil(db: Session, membro: Member, pipeline_id: int, editar: bool = False) -> Pipeline:
@@ -182,6 +207,25 @@ def _exigir_contato(db: Session, membro: Member, contact_id: Optional[int]) -> N
         raise HTTPException(status_code=422, detail="Pessoa não encontrada.")
 
 
+def novo_responsavel(db: Session, membro: Member, user_id: Optional[str]) -> Member:
+    """Segura o membro: ele não é desativado enquanto recebe os registros."""
+    if not user_id:
+        raise HTTPException(status_code=422, detail="Escolha o responsável.")
+    pessoa = (db.query(Member).filter(Member.user_id == user_id, Member.org_id == membro.org_id)
+              .with_for_update(read=True).first())
+    if pessoa is None:
+        raise HTTPException(status_code=404, detail="Responsável não encontrado na equipe.")
+    if not pessoa.active:
+        raise HTTPException(status_code=422, detail="Esta pessoa está desativada na equipe.")
+    return pessoa
+
+
+def etiquetas_do_lote(db: Session, membro: Member, tag_ids: List[int]) -> List[int]:
+    if not tag_ids:
+        raise HTTPException(status_code=422, detail="Escolha ao menos uma etiqueta.")
+    return exigir_etiquetas(db, membro.org_id, tag_ids)
+
+
 def _exigir_aberto(negocio: Deal) -> None:
     if negocio.status != "open":
         raise HTTPException(status_code=409, detail="Negócio encerrado. Reabra para alterar.")
@@ -198,6 +242,18 @@ def _mover(db: Session, membro: Member, negocio: Deal, destino: Stage) -> None:
     _registrar(db, negocio, membro, "moved", **{"from": negocio.stage.name, "to": destino.name})
     negocio.stage = destino
     negocio.stage_since = utcnow()
+
+
+def _trocar_responsavel(db: Session, membro: Member, negocios: List[Deal], novo: Member) -> None:
+    mudam = [n for n in negocios if n.owner_id != novo.user_id]
+    for negocio in mudam:
+        _registrar(db, negocio, membro, "edited", owner_id=[negocio.owner_id, novo.user_id])
+        negocio.owner_id = novo.user_id
+    # As tarefas em aberto vão junto: elas aparecem na fila do responsável.
+    db.query(Activity).filter(
+        Activity.deal_id.in_([n.id for n in mudam]), Activity.type != "note",
+        Activity.completed_at.is_(None),
+    ).update({Activity.user_id: novo.user_id}, synchronize_session=False)
 
 
 def _motivo(texto: Optional[str]) -> str:
@@ -224,6 +280,7 @@ def _apagar(db: Session, ids: List[int]) -> None:
     # O SQLite não aplica a cascata: sem isto os orçamentos ficariam soltos.
     db.query(QuoteItem).filter(QuoteItem.quote_id.in_(
         db.query(Quote.id).filter(Quote.deal_id.in_(ids)))).delete(synchronize_session=False)
+    soltar_todas(db, deal_tags, ids)
     for coluna in (Quote.deal_id, DealEvent.deal_id, Activity.deal_id, Deal.id):
         db.query(coluna.class_).filter(coluna.in_(ids)).delete(synchronize_session=False)
 
@@ -242,7 +299,30 @@ def utc_na_saida(data: Optional[datetime]) -> Optional[datetime]:
     return data.replace(tzinfo=UTC) if data and data.tzinfo is None else data
 
 
-def _saida(n: Deal, proxima: Optional[datetime] = None) -> dict:
+SEM_RESPONSAVEL = "Fora da equipe"
+
+
+def nomes_da_equipe(db: Session, org_id: str) -> dict:
+    """Inclui os desativados: o que ficou com eles continua mostrando de quem é."""
+    return {m.user_id: nome_do_membro(m)
+            for m in membros_da_organizacao(db, org_id, so_ativos=False)}
+
+
+def responsavel(nomes: dict, user_id: str) -> dict:
+    return {"id": user_id, "name": nomes.get(user_id, SEM_RESPONSAVEL)}
+
+
+def _saida_do_evento(e: DealEvent, nomes: dict) -> dict:
+    detalhe = dict(e.detail or {})
+    if "owner_id" in detalhe:
+        detalhe["owner"] = [responsavel(nomes, i)["name"] for i in detalhe.pop("owner_id")]
+    return {"kind": e.kind, "detail": detalhe, "created_at": utc_na_saida(e.created_at)}
+
+
+def _saida(db: Session, n: Deal, proxima: Optional[datetime] = None,
+           nomes: Optional[dict] = None) -> dict:
+    """Na lista, `nomes` vem pronto para não consultar a equipe a cada linha."""
+    nomes = nomes_da_equipe(db, n.org_id) if nomes is None else nomes
     return {
         "id": n.id, "title": n.title, "value_cents": n.value_cents, "currency": n.currency,
         "status": n.status, "stage_id": n.stage_id, "lost_reason": n.lost_reason,
@@ -252,6 +332,7 @@ def _saida(n: Deal, proxima: Optional[datetime] = None) -> dict:
                  "domain": n.lead.domain} if n.lead else None,
         "contact": {"id": n.contact.id, "name": n.contact.name, "email": n.contact.email,
                     "phone": n.contact.phone_e164} if n.contact else None,
+        "owner": responsavel(nomes, n.owner_id), "tags": [resumo(t) for t in n.tags],
     }
 
 
@@ -259,6 +340,14 @@ def _saida_do_funil(p: Pipeline) -> dict:
     return {"id": p.id, "name": p.name, "stages": [
         {"id": s.id, "name": s.name, "win_probability": s.win_probability,
          "stale_days": s.stale_days} for s in p.stages]}
+
+
+# ── Equipe ───────────────────────────────────────────────────────────────────
+@router.get("/members")
+def listar_membros(db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
+    """Quem pode ser responsável. E-mail e papel ficam na tela de equipe."""
+    return [{"id": m.user_id, "name": nome_do_membro(m), "me": m.user_id == membro.user_id}
+            for m in membros_da_organizacao(db, membro.org_id)]
 
 
 # ── Funis e etapas ───────────────────────────────────────────────────────────
@@ -360,14 +449,48 @@ def _filtro_de_atencao(atencao: str, funil: Pipeline):
         for s in funil.stages if s.stale_days))
 
 
-@router.get("/deals")
-def quadro(
-    status: Literal["open", "won", "lost"] = Query("open"),
-    pipeline_id: Optional[int] = Query(None),
+def filtros_do_quadro(
     q: Annotated[str, Query(max_length=200), AfterValidator(sem_nulo)] = "",
     min_cents: Optional[int] = Query(None, ge=0, le=VALOR_MAXIMO),
     max_cents: Optional[int] = Query(None, ge=0, le=VALOR_MAXIMO),
     attention: Optional[Literal["overdue", "no_task", "stale"]] = Query(None),
+    tag_id: Optional[int] = Query(None),
+    owner_id: Annotated[str, Query(max_length=36), AfterValidator(sem_nulo)] = "",
+) -> dict:
+    return dict(q=q.strip(), min_cents=min_cents, max_cents=max_cents, attention=attention,
+                tag_id=tag_id, owner_id=owner_id)
+
+
+def consulta_de_negocios(db: Session, membro: Member, funil: Pipeline, f: dict) -> Consulta:
+    """Negócios do funil que passam nos filtros, em qualquer situação."""
+    consulta = (db.query(Deal).join(Stage, Stage.id == Deal.stage_id)
+                .outerjoin(Lead, Lead.id == Deal.lead_id)
+                .filter(Deal.org_id == membro.org_id, Stage.pipeline_id == funil.id))
+    if f["q"]:
+        consulta = consulta.filter(or_(*(
+            contem(campo, f["q"]) for campo in (Deal.title, Lead.company_name, Lead.domain))))
+    if f["min_cents"] is not None:
+        consulta = consulta.filter(Deal.value_cents >= f["min_cents"])
+    if f["max_cents"] is not None:
+        consulta = consulta.filter(Deal.value_cents <= f["max_cents"])
+    if f["attention"]:
+        consulta = consulta.filter(_filtro_de_atencao(f["attention"], funil))
+    if f["tag_id"] is not None:
+        consulta = consulta.filter(Deal.tags.any(Tag.id == f["tag_id"]))
+    if f["owner_id"]:
+        consulta = consulta.filter(Deal.owner_id == dono_do_filtro(membro, f["owner_id"]))
+    return consulta
+
+
+def dono_do_filtro(membro: Member, owner_id: str) -> str:
+    return membro.user_id if owner_id == "me" else owner_id
+
+
+@router.get("/deals")
+def quadro(
+    status: Literal["open", "won", "lost"] = Query("open"),
+    pipeline_id: Optional[int] = Query(None),
+    filtros: dict = Depends(filtros_do_quadro),
     db: Session = Depends(get_db),
     membro: Member = Depends(membro_atual),
 ):
@@ -378,20 +501,7 @@ def quadro(
     if funil is None:
         raise HTTPException(status_code=404, detail="Funil não encontrado.")
 
-    base = (db.query(Deal).join(Stage, Stage.id == Deal.stage_id)
-            .outerjoin(Lead, Lead.id == Deal.lead_id)
-            .filter(Deal.org_id == membro.org_id, Stage.pipeline_id == funil.id))
-    if q.strip():
-        termo = q.strip()
-        base = base.filter(or_(*(contem(campo, termo)
-                                 for campo in (Deal.title, Lead.company_name, Lead.domain))))
-    if min_cents is not None:
-        base = base.filter(Deal.value_cents >= min_cents)
-    if max_cents is not None:
-        base = base.filter(Deal.value_cents <= max_cents)
-    if attention:
-        base = base.filter(_filtro_de_atencao(attention, funil))
-
+    base = consulta_de_negocios(db, membro, funil, filtros)
     totais = {s: {"count": 0, "value_cents": 0} for s in ("open", "won", "lost")}
     for situacao, qtd, valor in (
         base.with_entities(Deal.status, func.count(Deal.id), func.sum(Deal.value_cents))
@@ -402,7 +512,7 @@ def quadro(
                 .with_entities(func.sum(Deal.value_cents * Stage.win_probability)).scalar())
 
     negocios = (base.filter(Deal.status == status)
-                .options(joinedload(Deal.lead), joinedload(Deal.contact))
+                .options(joinedload(Deal.lead), joinedload(Deal.contact), selectinload(Deal.tags))
                 .order_by(Deal.updated_at.desc(), Deal.id.desc())
                 .limit(LIMITE_DO_QUADRO).all())
     proximas = dict(
@@ -410,11 +520,12 @@ def quadro(
         .filter(Activity.deal_id.in_([n.id for n in negocios]), Activity.type != "note",
                 Activity.completed_at.is_(None), Activity.due_at.isnot(None))
         .group_by(Activity.deal_id).all())
+    nomes = nomes_da_equipe(db, membro.org_id)
     return {"pipeline": _saida_do_funil(funil),
             "pipelines": [_saida_do_funil(p) for p in funis],
             "totals": totais, "forecast_cents": int(previsto or 0) // 100,
             "can_configure": membro.role == "admin",
-            "deals": [_saida(n, proximas.get(n.id)) for n in negocios]}
+            "deals": [_saida(db, n, proximas.get(n.id), nomes) for n in negocios]}
 
 
 @router.post("/deals/bulk")
@@ -422,26 +533,31 @@ def em_lote(body: DealBulk, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
     """Aplica a ação aos que a aceitam e diz quantos ficaram de fora."""
     destino = _etapa(db, membro, body.to_stage_id) if body.action == "move" else None
-    motivo = _motivo(body.reason) if body.action == "lost" else None
+    motivo = (validar_opcao(db, membro.org_id, "lost_reason", _motivo(body.reason))
+              if body.action == "lost" else None)
+    mexe_em_etiqueta = body.action in ("add_tags", "remove_tags")
+    etiquetas = etiquetas_do_lote(db, membro, body.tag_ids) if mexe_em_etiqueta else []
+    novo = novo_responsavel(db, membro, body.owner_id) if body.action == "set_owner" else None
     negocios = (db.query(Deal).filter(Deal.id.in_(body.ids), Deal.org_id == membro.org_id)
                 .order_by(Deal.id).with_for_update().all())
     negocios = [n for n in negocios if _pode_editar(membro, n)]
+    if body.action not in ("delete", "add_tags", "remove_tags", "set_owner"):
+        negocios = [n for n in negocios if (n.status == "open") != (body.action == "open")]
+    ids = [n.id for n in negocios]
     if body.action == "delete":
-        _apagar(db, [n.id for n in negocios])
-        db.commit()
-        return {"done": len(negocios), "skipped": len(set(body.ids)) - len(negocios)}
-    feitos = 0
-    for negocio in negocios:
-        aberto = negocio.status == "open"
-        if aberto == (body.action == "open"):
-            continue
-        elif body.action == "move":
-            _mover(db, membro, negocio, destino)
-        else:
-            _encerrar(db, membro, negocio, body.action, motivo)
-        feitos += 1
+        _apagar(db, ids)
+    elif mexe_em_etiqueta:
+        (ligar if body.action == "add_tags" else desligar)(db, deal_tags, ids, etiquetas)
+    elif novo:
+        _trocar_responsavel(db, membro, negocios, novo)
+    else:
+        for negocio in negocios:
+            if destino:
+                _mover(db, membro, negocio, destino)
+            else:
+                _encerrar(db, membro, negocio, body.action, motivo)
     db.commit()
-    return {"done": feitos, "skipped": len(set(body.ids)) - feitos}
+    return {"done": len(ids), "skipped": len(set(body.ids)) - len(ids)}
 
 
 # ── Um negócio ───────────────────────────────────────────────────────────────
@@ -490,6 +606,10 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
     _exigir_contato(db, membro, body.contact_id)
     if body.new_contact and esta_bloqueado(db, body.new_contact.email, body.new_contact.phone):
         raise HTTPException(status_code=422, detail=AVISO_BLOQUEIO)
+    custom = validar_campos(db, membro.org_id, "deal", body.custom)
+    if body.new_contact:
+        body.new_contact.source = validar_opcao(
+            db, membro.org_id, "source", body.new_contact.source)
     if not body.allow_duplicate and (iguais := _repetidos(db, membro, body)):
         raise HTTPException(status_code=409, detail={
             "message": "Já existe cadastro parecido.", "duplicates": iguais})
@@ -508,12 +628,12 @@ def criar(body: DealCreate, db: Session = Depends(get_db),
         contact_id = pessoa.id
     negocio = Deal(org_id=membro.org_id, owner_id=membro.user_id, stage_id=etapa.id,
                    lead_id=lead_id, contact_id=contact_id, title=body.title,
-                   value_cents=body.value_cents)
+                   value_cents=body.value_cents, custom=custom)
     db.add(negocio)
     db.flush()
     _registrar(db, negocio, membro, "created", stage=etapa.name)
     db.commit()
-    return _saida(negocio)
+    return _saida(db, negocio)
 
 
 @router.get("/deals/{deal_id}")
@@ -525,12 +645,13 @@ def detalhe(deal_id: int, db: Session = Depends(get_db),
     atividades = (db.query(Activity).options(joinedload(Activity.deal))
                   .filter(Activity.deal_id == negocio.id)
                   .order_by(Activity.id.desc()).limit(500).all())
+    nomes = nomes_da_equipe(db, membro.org_id)
     return {
-        **_saida(negocio),
+        **_saida(db, negocio, nomes=nomes),
         "can_edit": _pode_editar(membro, negocio),
+        "custom_fields": campos_para_tela(db, membro.org_id, "deal", negocio.custom),
         "pipeline": _saida_do_funil(db.get(Pipeline, negocio.stage.pipeline_id)),
-        "events": [{"kind": e.kind, "detail": e.detail, "created_at": utc_na_saida(e.created_at)}
-                   for e in eventos],
+        "events": [_saida_do_evento(e, nomes) for e in eventos],
         "activities": [ActivityOut.model_validate(a) for a in atividades],
     }
 
@@ -550,10 +671,15 @@ def editar(deal_id: int, body: DealUpdate, db: Session = Depends(get_db),
         _exigir_contato(db, membro, body.contact_id)
         mudou["contact_id"] = [negocio.contact_id, body.contact_id]
         negocio.contact_id = body.contact_id
+    antes = negocio.custom or {}
+    custom = validar_campos(db, membro.org_id, "deal", body.custom, antes)
+    if custom != antes:
+        mudou["custom"] = nomes_alterados(db, membro.org_id, "deal", antes, custom)
+        negocio.custom = custom
     if mudou:
         _registrar(db, negocio, membro, "edited", **mudou)
     db.commit()
-    return _saida(negocio)
+    return _saida(db, negocio)
 
 
 @router.patch("/deals/{deal_id}/stage")
@@ -568,7 +694,7 @@ def mover(deal_id: int, body: DealMove, db: Session = Depends(get_db),
                             detail="Este negócio já mudou de etapa. Atualizamos o quadro.")
     _mover(db, membro, negocio, destino)
     db.commit()
-    return _saida(negocio)
+    return _saida(db, negocio)
 
 
 @router.post("/deals/{deal_id}/close")
@@ -582,9 +708,42 @@ def encerrar(deal_id: int, body: DealClose, db: Session = Depends(get_db),
     else:
         _exigir_aberto(negocio)
     _encerrar(db, membro, negocio, body.status,
-              _motivo(body.reason) if body.status == "lost" else None)
+              validar_opcao(db, membro.org_id, "lost_reason", _motivo(body.reason))
+              if body.status == "lost" else None)
     db.commit()
-    return _saida(negocio)
+    return _saida(db, negocio)
+
+
+# ── Responsável e etiquetas ──────────────────────────────────────────────────
+# Valem também para negócio encerrado: a carteira de quem sai precisa mudar de mão.
+@router.patch("/deals/{deal_id}/owner")
+def trocar_responsavel(deal_id: int, body: OwnerChange, db: Session = Depends(get_db),
+                       membro: Member = Depends(membro_atual)):
+    novo = novo_responsavel(db, membro, body.owner_id)
+    negocio = _negocio(db, membro, deal_id, editar=True)
+    _trocar_responsavel(db, membro, [negocio], novo)
+    db.commit()
+    return _saida(db, negocio)
+
+
+@router.put("/deals/{deal_id}/tags/{tag_id}")
+def por_etiqueta(deal_id: int, tag_id: int, db: Session = Depends(get_db),
+                 membro: Member = Depends(membro_atual)):
+    etiquetas = exigir_etiquetas(db, membro.org_id, [tag_id])
+    negocio = _negocio(db, membro, deal_id, editar=True)
+    ligar(db, deal_tags, [negocio.id], etiquetas)
+    db.commit()
+    return _saida(db, negocio)
+
+
+@router.delete("/deals/{deal_id}/tags/{tag_id}")
+def tirar_etiqueta(deal_id: int, tag_id: int, db: Session = Depends(get_db),
+                   membro: Member = Depends(membro_atual)):
+    etiquetas = exigir_etiquetas(db, membro.org_id, [tag_id])
+    negocio = _negocio(db, membro, deal_id, editar=True)
+    desligar(db, deal_tags, [negocio.id], etiquetas)
+    db.commit()
+    return _saida(db, negocio)
 
 
 @router.delete("/deals/{deal_id}", status_code=204)
