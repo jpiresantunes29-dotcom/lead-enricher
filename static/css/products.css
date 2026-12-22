@@ -1,0 +1,54 @@
+/* Produtos e orçamentos. Base em styles.css (.deal-*, .lead-tbl, .panel). */
+
+/* ── Comum ── */
+#view-produtos ul,#view-orcamentos ul,#view-orcamentos ol,.deal-quotes ul{list-style:none;padding:0;margin:0}
+.deal-flag.ok{background:var(--ok-bg);color:var(--ok)}
+.deal-quotes{display:grid;gap:var(--space-2)}
+#view-produtos :focus-visible,#view-orcamentos :focus-visible,.deal-quotes :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.prod-tbl td:first-child,.quote-tbl td:nth-child(2){white-space:normal;min-width:180px;overflow-wrap:anywhere}
+
+/* ── Editor ── */
+.quote-editor{max-width:1040px}
+.quote-editor header{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3)}
+.quote-editor form{display:grid;gap:var(--space-3)}
+.quote-editor label{display:grid;gap:var(--space-1);color:var(--text-2);min-width:0}
+.quote-editor input,.quote-editor textarea{
+  width:100%;min-width:0;padding:0 var(--space-2);border:1px solid var(--border-input);
+  border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font:inherit;
+}
+.quote-editor input{height:36px}
+.quote-editor input[type=date]{width:200px;max-width:100%}
+.quote-editor textarea{padding:var(--space-2);resize:vertical}
+.quote-editor [disabled]{background:var(--surface)}
+.quote-editor [aria-invalid="true"]{border-color:var(--err)}
+.quote-line{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--space-2);align-items:end;
+  padding:var(--space-3) 0;border-top:1px solid var(--border);
+}
+.quote-f-prod{grid-column:1/3}
+.quote-f-desc{grid-column:3/-1}
+.quote-line:not(:has(.quote-f-prod)) .quote-f-desc{grid-column:1/-1}
+.quote-f-total{display:grid;gap:var(--space-1);color:var(--text-2)}
+.quote-f-total output{display:flex;align-items:center;min-height:36px;color:var(--text);font-variant-numeric:tabular-nums}
+.quote-line>button{min-height:36px}
+.quote-editor .quote-total{text-align:right;font-size:18px;color:var(--text)}
+
+@media(max-width:640px){
+  .quote-line{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .quote-f-prod,.quote-f-desc{grid-column:1/-1}
+  .quote-line>button{justify-self:end}
+}
+
+/* ── Impressão ── */
+#quote-print{display:none}
+@media print{
+  body.printing-quote{background:Canvas;color-scheme:light;min-height:0}
+  body.printing-quote>:not(#quote-print){display:none!important}
+  body.printing-quote #quote-print{display:grid;gap:var(--space-3);color:CanvasText;background:Canvas;font-size:12px}
+  #quote-print table{width:100%;border-collapse:collapse}
+  #quote-print th,#quote-print td{padding:var(--space-1) var(--space-2);border-bottom:1px solid currentColor;text-align:right;vertical-align:top}
+  #quote-print th:first-child,#quote-print td:first-child{text-align:left;overflow-wrap:anywhere}
+  #quote-print tfoot th{text-align:right}
+  #quote-print tr{break-inside:avoid}
+  @page{margin:16mm}
+}

@@ -2,6 +2,7 @@ from datetime import date, datetime, UTC
 from typing import Optional, List, Any, Dict, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
+from services.atividades import Prazo
 from services.phone_normalizer import normalize_input
 
 
@@ -204,13 +205,13 @@ class ActivityCreate(BaseModel):
     type: str                          # call | email | meeting | note | task
     outcome: Optional[str] = None      # para type=call
     notes: Optional[str] = None
-    due_at: Optional[datetime] = None  # para type=task/meeting manuais
-    meeting_at: Optional[datetime] = None  # quando outcome=meeting_scheduled
+    due_at: Optional[Prazo] = None  # para type=task/meeting manuais
+    meeting_at: Optional[Prazo] = None  # quando outcome=meeting_scheduled
 
 
 class ActivityUpdate(BaseModel):
     completed: Optional[bool] = None
-    due_at: Optional[datetime] = None
+    due_at: Optional[Prazo] = None
     notes: Optional[str] = None
 
 
@@ -218,7 +219,9 @@ class ActivityOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    lead_id: int
+    lead_id: Optional[int] = None
+    deal_id: Optional[int] = None
+    deal_title: Optional[str] = None
     type: str
     outcome: Optional[str] = None
     notes: Optional[str] = None
@@ -239,6 +242,36 @@ class ActivityOut(BaseModel):
         if v is not None and v.tzinfo is None:
             return v.replace(tzinfo=UTC)
         return v
+
+
+class ActivityLink(BaseModel):
+    id: int
+    name: Optional[str] = None
+    domain: Optional[str] = None
+
+
+class ActivityDealLink(BaseModel):
+    id: int
+    title: str
+
+
+class ActivityItem(BaseModel):
+    id: int
+    type: str
+    step: Optional[str] = None
+    outcome: Optional[str] = None
+    notes: Optional[str] = None
+    due_at: datetime
+    completed_at: Optional[datetime] = None
+    lead: Optional[ActivityLink] = None
+    deal: Optional[ActivityDealLink] = None
+
+
+class ActivityPage(BaseModel):
+    activities: List[ActivityItem]
+    total: int
+    page: int
+    per_page: int
 
 
 class ActivityResponse(BaseModel):

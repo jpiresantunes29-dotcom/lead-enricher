@@ -5,7 +5,7 @@ from datetime import datetime, UTC
 from dotenv import load_dotenv
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Text, ForeignKey, JSON,
-    Boolean, Float, UniqueConstraint, Index,
+    BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index, Date, Numeric, Table, true,
 )
 from sqlalchemy.orm import declarative_base
 # Importado com outro nome porque `Lead.relationship` é uma coluna: dentro do
@@ -238,7 +238,10 @@ class Activity(Base):
     __tablename__ = "activities"
 
     id = Column(Integer, primary_key=True, index=True)
-    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=False, index=True)
+    #: A atividade é de uma empresa ou de um negócio, nunca dos dois: assim,
+    #: apagar a empresa não leva junto as notas da venda.
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, index=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"), nullable=True, index=True)
     user_id = Column(String(36), nullable=False, index=True)
     type = Column(String(20), nullable=False)   # call | email | meeting | note | task
     outcome = Column(String(30), nullable=True)  # no_answer | busy | voicemail | talked | meeting_scheduled
@@ -254,6 +257,11 @@ class Activity(Base):
                                nullable=True)
 
     lead = orm_relationship("Lead", back_populates="activities")
+    deal = orm_relationship("Deal")
+
+    @property
+    def deal_title(self):
+        return self.deal.title if self.deal else None
 
 
 class CustomerDomain(Base):
@@ -912,9 +920,358 @@ class WaContact(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+# ── Organização e funil de negócios ─────────────────────────────────────────
+
+class Org(Base):
+    """
+    A empresa que usa o sistema. É dela que são o funil e os negócios, para que
+    um vendedor possa sair sem levar a carteira.
+    """
+    __tablename__ = "orgs"
+
+    id = Column(String(36), primary_key=True)
+    name = Column(String(255), nullable=False)
+    #: Último número de orçamento usado. Contador próprio para que excluir um
+    #: rascunho não devolva o número dele a outro documento.
+    last_quote_number = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class Member(Base):
+    __tablename__ = "members"
+
+    #: Chave só no usuário: cada pessoa está em uma organização. É também o que
+    #: impede duas requisições simultâneas de criarem duas para a mesma pessoa.
+    user_id = Column(String(36), primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"),
+                    nullable=False, index=True)
+    role = Column(String(10), nullable=False, default="seller")   # admin | seller
+    #: Vêm do login, para a equipe ver um nome no lugar do código do usuário.
+    name = Column(String(200))
+    email = Column(String(254))
+    #: Desativado perde o acesso, mas o histórico dele continua com nome.
+    active = Column(Boolean, nullable=False, default=True, server_default=true())
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('admin','seller')", name="ck_members_role"),
+    )
+
+
+class Pipeline(Base):
+    __tablename__ = "pipelines"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(120), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    stages = orm_relationship("Stage", order_by="Stage.position", cascade="all, delete-orphan")
+
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_pipeline_org_name"),)
+
+
+class Stage(Base):
+    __tablename__ = "stages"
+
+    id = Column(Integer, primary_key=True)
+    pipeline_id = Column(Integer, ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(120), nullable=False)
+    position = Column(Integer, nullable=False)
+    win_probability = Column(Integer, nullable=False, default=0)
+    #: Dias que um negócio pode ficar na etapa antes de contar como parado.
+    stale_days = Column(Integer)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("pipeline_id", "position", name="uq_stage_position"),
+        CheckConstraint("win_probability BETWEEN 0 AND 100", name="ck_stages_probability"),
+        CheckConstraint("stale_days > 0", name="ck_stages_stale_days"),
+    )
+
+
+class Tag(Base):
+    """Etiqueta da organização, usada em negócios e pessoas."""
+    __tablename__ = "tags"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(40), nullable=False)
+    #: Nome em minúsculas e sem acento: "Quente" e "quente" são a mesma etiqueta.
+    key = Column(String(40), nullable=False)
+    color = Column(String(10), nullable=False, default="gray")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "key", name="uq_tag_org_key"),
+        CheckConstraint("color IN ('gray','green','blue','amber','red','purple')",
+                        name="ck_tags_color"),
+    )
+
+
+class Contact(Base):
+    """Uma pessoa com quem a organização fala, ligada ou não a uma empresa."""
+    __tablename__ = "contacts"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    owner_id = Column(String(36), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    email = Column(String(254))
+    phone_e164 = Column(String(20))
+    cpf = Column(String(11))
+    job_title = Column(String(120))
+    source = Column(String(60), nullable=False, default="manual")
+    legal_basis = Column(String(20), nullable=False, default="legitimate_interest")
+    opted_out_at = Column(DateTime(timezone=True))
+    #: Campos criados pela organização: {"id do campo": valor}.
+    custom = Column(JSON, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    lead = orm_relationship("Lead")
+    tags = orm_relationship(Tag, secondary="contact_tags", order_by=Tag.name,
+                            passive_deletes=True)
+
+    __table_args__ = (
+        CheckConstraint("legal_basis IN ('consent','legitimate_interest')",
+                        name="ck_contacts_legal_basis"),
+        Index("ix_contacts_org_email", "org_id", "email"),
+        Index("ix_contacts_org_phone", "org_id", "phone_e164"),
+        Index("ix_contacts_org_cpf", "org_id", "cpf"),
+    )
+
+
+class Deal(Base):
+    """Uma negociação com valor e desfecho. A mesma empresa pode ter várias."""
+    __tablename__ = "deals"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="RESTRICT"),
+                      nullable=False, index=True)
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), index=True)
+    owner_id = Column(String(36), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    value_cents = Column(BigInteger, nullable=False, default=0)
+    currency = Column(String(3), nullable=False, default="BRL")
+    status = Column(String(10), nullable=False, default="open")   # open | won | lost
+    lost_reason = Column(String(300))
+    stage_since = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    closed_at = Column(DateTime(timezone=True))
+    expected_close = Column(Date)
+    source = Column(String(60))
+    #: Campos criados pela organização: {"id do campo": valor}.
+    custom = Column(JSON, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    lead = orm_relationship("Lead")
+    tags = orm_relationship(Tag, secondary="deal_tags", order_by=Tag.name,
+                            passive_deletes=True)
+    contact = orm_relationship("Contact")
+    stage = orm_relationship("Stage")
+
+    __table_args__ = (
+        CheckConstraint("status IN ('open','won','lost')", name="ck_deals_status"),
+        CheckConstraint("value_cents >= 0", name="ck_deals_value"),
+        CheckConstraint("status <> 'lost' OR lost_reason IS NOT NULL", name="ck_deals_lost_reason"),
+        Index("ix_deals_org_status", "org_id", "status"),
+    )
+
+
+class DealEvent(Base):
+    __tablename__ = "deal_events"
+
+    id = Column(Integer, primary_key=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    kind = Column(String(20), nullable=False)  # created | moved | edited | won | lost | reopened
+    detail = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+# ── Produtos e orçamentos ───────────────────────────────────────────────────
+
+deal_tags = Table(
+    "deal_tags", Base.metadata,
+    Column("deal_id", ForeignKey("deals.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+contact_tags = Table(
+    "contact_tags", Base.metadata,
+    Column("contact_id", ForeignKey("contacts.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
+class SavedFilter(Base):
+    """Filtro com grupos E/OU guardado para reusar (segmentação)."""
+    __tablename__ = "saved_filters"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"),
+                    nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    entity = Column(String(10), nullable=False)   # deal | contact
+    name = Column(String(80), nullable=False)
+    definition = Column(JSON, nullable=False)
+    shared = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("entity IN ('deal','contact')", name="ck_saved_filters_entity"),
+    )
+
+
+class Invite(Base):
+    """Convite para entrar na organização. O código do link só existe no e-mail."""
+    __tablename__ = "invites"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"),
+                    nullable=False, index=True)
+    email = Column(String(254), nullable=False)
+    role = Column(String(10), nullable=False, default="seller")
+    token_hash = Column(String(64), nullable=False, unique=True)
+    invited_by = Column(String(36), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    accepted_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('admin','seller')", name="ck_invites_role"),
+    )
+
+
+class CustomField(Base):
+    """Campo que a organização acrescenta a negócios ou pessoas."""
+    __tablename__ = "custom_fields"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    entity = Column(String(10), nullable=False)   # deal | contact
+    label = Column(String(80), nullable=False)
+    kind = Column(String(10), nullable=False)
+    options = Column(JSON, nullable=False, default=list)
+    required = Column(Boolean, nullable=False, default=False)
+    active = Column(Boolean, nullable=False, default=True)
+    position = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "entity", "label", name="uq_custom_field_label"),
+        CheckConstraint("entity IN ('deal','contact')", name="ck_custom_fields_entity"),
+        CheckConstraint("kind IN ('text','number','money','date','time','phone','boolean','choice')",
+                        name="ck_custom_fields_kind"),
+    )
+
+
+class CatalogItem(Base):
+    """Opção de uma lista configurável: motivos de perda e origens."""
+    __tablename__ = "catalog_items"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(String(20), nullable=False)   # lost_reason | source
+    name = Column(String(60), nullable=False)
+    position = Column(Integer, nullable=False, default=0)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "kind", "name", name="uq_catalog_item"),
+        CheckConstraint("kind IN ('lost_reason','source')", name="ck_catalog_items_kind"),
+    )
+
+
+class Product(Base):
+    """Item do catálogo da organização: produto ou serviço."""
+    __tablename__ = "products"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(200), nullable=False)
+    code = Column(String(60))
+    description = Column(Text)
+    kind = Column(String(10), nullable=False, default="product")   # product | service
+    unit = Column(String(20), nullable=False, default="un")
+    price_cents = Column(BigInteger, nullable=False, default=0)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "code", name="uq_product_org_code"),
+        CheckConstraint("kind IN ('product','service')", name="ck_products_kind"),
+        CheckConstraint("price_cents >= 0", name="ck_products_price"),
+    )
+
+
+class Quote(Base):
+    """Orçamento de um negócio. O total é calculado no servidor."""
+    __tablename__ = "quotes"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    number = Column(Integer, nullable=False)
+    status = Column(String(10), nullable=False, default="draft")
+    valid_until = Column(Date)
+    notes = Column(Text)
+    total_cents = Column(BigInteger, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    deal = orm_relationship("Deal")
+    items = orm_relationship("QuoteItem", order_by="QuoteItem.position",
+                             cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "number", name="uq_quote_org_number"),
+        CheckConstraint("status IN ('draft','sent','approved','rejected')",
+                        name="ck_quotes_status"),
+        CheckConstraint("total_cents >= 0", name="ck_quotes_total"),
+        Index("ix_quotes_org_status", "org_id", "status"),
+    )
+
+
+class QuoteItem(Base):
+    """Linha do orçamento, com nome e preço copiados do produto na hora."""
+    __tablename__ = "quote_items"
+
+    id = Column(Integer, primary_key=True)
+    quote_id = Column(Integer, ForeignKey("quotes.id", ondelete="CASCADE"),
+                      nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="SET NULL"), index=True)
+    position = Column(Integer, nullable=False)
+    description = Column(String(500), nullable=False)
+    unit = Column(String(20), nullable=False, default="un")
+    quantity = Column(Numeric(12, 3), nullable=False)
+    unit_cents = Column(BigInteger, nullable=False)
+    discount_pct = Column(Numeric(5, 2), nullable=False, default=0)
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_quote_items_quantity"),
+        CheckConstraint("unit_cents >= 0", name="ck_quote_items_unit"),
+        CheckConstraint("discount_pct BETWEEN 0 AND 100", name="ck_quote_items_discount"),
+    )
+
+
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "b8d5f20c3e74"
+ALEMBIC_HEAD = "a4d9e2b7c615"
 
 
 def _stamp_alembic_head() -> None:
@@ -946,6 +1303,37 @@ def _stamp_alembic_head() -> None:
             )
 
 
+def _revisao_do_banco():
+    from sqlalchemy import inspect, text
+
+    if not inspect(engine).has_table("alembic_version"):
+        return None
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+
+
+def _proteger_tabelas() -> None:
+    """
+    Liga o RLS em toda tabela do app que estiver sem.
+
+    O `create_all` cria tabela aberta, e o Supabase publica o schema `public`
+    pela API REST: quando o deploy chega antes da migração, a tabela nova fica
+    legível com a chave pública. O motivo de RLS sem política bastar está na
+    migração 0006.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        abertas = {linha[0] for linha in conn.execute(text(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity"
+        ))}
+        for tabela in sorted(abertas & set(Base.metadata.tables)):
+            logger.warning("Tabela %s sem RLS; ligando agora.", tabela)
+            conn.execute(text(f'ALTER TABLE public."{tabela}" ENABLE ROW LEVEL SECURITY'))
+
+
 def init_db():
     """
     Garante o schema no ambiente local.
@@ -955,8 +1343,17 @@ def init_db():
     testes — onde criar do zero é mais rápido do que aplicar o histórico — e o
     carimbo mantém os dois mundos compatíveis.
     """
+    revisao = _revisao_do_banco()
+    if engine.dialect.name == "postgresql" and revisao not in (None, ALEMBIC_HEAD):
+        # Criar as tabelas aqui deixaria o banco pela metade e faria a migração
+        # falhar depois com "already exists".
+        logger.error("Banco na revisão %s, código na %s. Aplique as migrações; "
+                     "nada foi alterado.", revisao, ALEMBIC_HEAD)
+        _proteger_tabelas()
+        return
     Base.metadata.create_all(bind=engine)
     _sync_schema()
+    _proteger_tabelas()
     try:
         _stamp_alembic_head()
     except Exception:
