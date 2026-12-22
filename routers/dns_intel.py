@@ -10,10 +10,10 @@ a segunda abertura ser instantânea.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from models.database import get_db, Lead
 from models.schemas import DnsReportResponse
 from services.dns_intel import FULL_REPORT_VERSION, get_full_report
@@ -21,7 +21,6 @@ from services.dns_intel import FULL_REPORT_VERSION, get_full_report
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["dns"])
-limiter = Limiter(key_func=rate_limit_key)
 
 
 @router.get("/leads/{lead_id}/dns", response_model=DnsReportResponse)

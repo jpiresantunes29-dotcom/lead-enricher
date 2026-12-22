@@ -554,7 +554,7 @@
   async function doReport() {
     const d = state.data || {};
     if (!d.person_id) return;
-    if (!confirm('Reportar este contato como incorreto e removê-lo da base?')) return;
+    if (!confirm('Pedir a remoção deste contato da base?')) return;
     const resp = await send('report', { person_id: d.person_id, kind: 'linkedin', reason: 'reportado na extensão' });
     state.msg = resp.ok ? 'Registrado. O contato foi removido.' : null;
     state.error = resp.ok ? null : (resp.detail || 'Falhou.');

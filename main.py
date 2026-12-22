@@ -9,17 +9,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.orm import Session
 
 from models.database import get_db, init_db, schema_status
 from middleware.auth import (
     jwt_configured,
-    rate_limit_key,
     secret_confere_com_projeto,
     verificacao_por_jwks,
 )
+from middleware.limites import LimitePadrao, limiter
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
 from routers import imports, sheet
@@ -58,9 +58,6 @@ logger = logging.getLogger(__name__)
 # quando o schema não sobe. Em dev tudo fica aberto para inspeção.
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
-
-# ── Rate limiter (por usuário JWT; fallback IP) ───────────────────────────────
-limiter = Limiter(key_func=rate_limit_key, default_limits=["60/minute"])
 
 
 def _check_configuration() -> None:
@@ -183,6 +180,7 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(LimitePadrao)
 
 
 # ── Cabeçalhos de segurança ───────────────────────────────────────────────────

@@ -19,10 +19,9 @@ import logging
 import os
 
 from fastapi import APIRouter, Depends, Request
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import rate_limit_key
+from middleware.limites import limiter
 from models.database import get_db
 from models.schemas import OptOutRequest
 from services import mailer
@@ -31,7 +30,6 @@ from services.people import optout
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/privacidade", tags=["privacidade"])
-limiter = Limiter(key_func=rate_limit_key)
 
 _GENERIC_RESPONSE = {
     "success": True,

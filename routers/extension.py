@@ -15,10 +15,10 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 
-from middleware.auth import get_current_user, rate_limit_key
+from middleware.auth import get_current_user
+from middleware.limites import limiter
 from models.database import (
     get_db, Company, DecisionMaker, ExtensionToken, Lead, Person, Profile, Reveal,
 )
@@ -37,7 +37,6 @@ from services.providers import configured_providers
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/extension", tags=["extension"])
-limiter = Limiter(key_func=rate_limit_key)
 
 
 def _lusha_key_utilizavel(profile: Optional[Profile]) -> Optional[str]:
@@ -528,11 +527,12 @@ def report(
     current_user: dict = Depends(get_ext_user),
 ):
     """
-    Marca um dado como errado ou registra pedido de remoção.
+    Remoção imediata, só para o próprio titular.
 
-    Diferente do formulário público, aqui o bloqueio vale na hora: quem
-    reporta está autenticado, e o `user_id` fica registrado no motivo — há a
-    quem perguntar se a remoção for indevida.
+    A base de pessoas é compartilhada por todas as contas e o cadastro é
+    aberto: estar autenticado não dá direito de apagar o dado de um terceiro.
+    Fora o próprio e-mail da conta, o caminho é o formulário público, que
+    exige confirmação.
     """
     if body.kind not in optout.KINDS:
         raise HTTPException(status_code=422, detail="Tipo inválido.")
@@ -546,6 +546,20 @@ def report(
         raise HTTPException(status_code=422, detail="Informe o dado a ser removido.")
 
     user_id = current_user.get("sub")
+    profile = db.query(Profile).filter(Profile.id == user_id).first()
+    own_email = current_user.get("email") or (profile.email if profile else None)
+    is_own = (
+        body.kind == "email"
+        and own_email is not None
+        and optout.normalize("email", value) == optout.normalize("email", own_email)
+    )
+    if not is_own:
+        raise HTTPException(
+            status_code=403,
+            detail="A remoção precisa ser confirmada pelo titular do dado, "
+                   "no formulário da página /privacidade.",
+        )
+
     reason = f"{body.reason or 'reportado pela extensão'} [user={user_id}]"
     optout.register(db, body.kind, value, reason=reason, source="extensao")
     optout.purge(db, body.kind, value)

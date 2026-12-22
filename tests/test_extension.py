@@ -235,13 +235,24 @@ def test_save_duas_vezes_nao_duplica_decisor(ext_client):
 
 # ── LGPD ─────────────────────────────────────────────────────────────────────
 
-def test_report_remove_e_bloqueia(ext_client):
+def test_report_de_terceiro_e_recusado(ext_client):
     person_id = _resolve(ext_client).json()["person_id"]
     resp = ext_client.post("/api/extension/report", json={
         "person_id": person_id, "kind": "linkedin", "reason": "não sou eu",
     })
+    assert resp.status_code == 403
+    assert _resolve(ext_client).json()["blocked"] is False
+
+
+def test_report_do_proprio_email_bloqueia_na_hora(ext_client):
+    app.dependency_overrides[get_ext_user] = lambda: {**FAKE_USER, "email": "eu@empresa.com"}
+    resp = ext_client.post("/api/extension/report", json={"kind": "email", "value": "Eu@Empresa.com"})
     assert resp.status_code == 200
-    assert _resolve(ext_client).json()["blocked"] is True
+    db = _Session()
+    try:
+        assert optout.is_blocked(db, "email", "eu@empresa.com")
+    finally:
+        db.close()
 
 
 def test_optout_publico_nao_exige_login_mas_exige_confirmacao(client):
