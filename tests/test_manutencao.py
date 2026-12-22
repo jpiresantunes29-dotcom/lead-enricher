@@ -60,3 +60,11 @@ def test_worker_processa_a_fila_de_qualquer_usuario(client):
         assert db.query(Job).filter(Job.batch_id == batch_id).first().status == "done"
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("rota", ["/api/internal/jobs/run", "/api/internal/wa/pending"])
+def test_cron_da_vercel_chama_com_get(client, monkeypatch, rota):
+    monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
+    resp = client.get(rota, headers={"Authorization": "Bearer segredo-de-teste"})
+    assert resp.status_code == 200
+    assert client.get(rota).status_code == 401

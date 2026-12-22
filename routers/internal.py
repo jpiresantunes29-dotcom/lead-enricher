@@ -35,7 +35,8 @@ def require_cron_secret(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Não autorizado.")
 
 
-@router.post("/jobs/run", dependencies=[Depends(require_cron_secret)])
+@router.api_route("/jobs/run", methods=["GET", "POST"],
+                  dependencies=[Depends(require_cron_secret)])
 def rodar_fila(db: Session = Depends(get_db)):
     """
     Uma rodada da fila de enriquecimento, para todos os usuários.
@@ -75,7 +76,8 @@ def prontidao(db: Session = Depends(get_db)):
     return preflight.verificar(db=db).como_dict()
 
 
-@router.post("/wa/pending", dependencies=[Depends(require_cron_secret)])
+@router.api_route("/wa/pending", methods=["GET", "POST"],
+                  dependencies=[Depends(require_cron_secret)])
 def responder_pendentes(db: Session = Depends(get_db)):
     """
     Responde as conversas em que o lead falou por último e ficou sem resposta.

@@ -29,7 +29,7 @@ from middleware.auth import (
     verificacao_por_jwks,
 )
 from models.database import ALEMBIC_HEAD, SessionLocal, schema_status
-from services import ai_insights, crypto
+from services import ai_insights, crypto, instalacao
 from services.wa import brain, client as wa_client, webhook as wa_webhook
 
 IMPEDE = "impede"
@@ -177,6 +177,20 @@ def _checar_fundacao(rel: Relatorio) -> None:
         ))
 
 
+def _checar_dono(rel: Relatorio) -> None:
+    """Recurso do servidor configurado sem dizer de qual conta ele é."""
+    if instalacao.dono():
+        return
+    if wa_client.is_configured() or _env("CRM_WEBHOOK_URL"):
+        rel.achados.append(Achado(
+            ATENCAO, "SERVER_OWNER_USER_ID ausente",
+            "O WhatsApp e o webhook de CRM do servidor estão configurados, mas "
+            "nenhuma conta pode usá-los.",
+            "Defina SERVER_OWNER_USER_ID com o id do usuário dono "
+            "(Supabase → Authentication → Users).",
+        ))
+
+
 def _checar_whatsapp(rel: Relatorio) -> None:
     """
     O caso perigoso não é "desligado" — é **meio ligado**.
@@ -186,8 +200,8 @@ def _checar_whatsapp(rel: Relatorio) -> None:
     recusa tudo (falha fechada, como deve), então o efeito prático é: o lead
     responde e ninguém nunca fica sabendo. Convite pago, resposta perdida.
 
-    Olha só as variáveis do servidor — a **reserva**, usada por quem ainda não
-    conectou uma conta. Cada conta conectada traz o próprio par token/segredo,
+    Olha só as variáveis do servidor — a **reserva**, usada só pelo dono da
+    instalação. Cada conta conectada traz o próprio par token/segredo,
     coerente por construção: a tela confere as credenciais com a Meta antes de
     gravar, e sem App Secret o webhook daquela conta recusa a entrega.
     """
@@ -199,8 +213,8 @@ def _checar_whatsapp(rel: Relatorio) -> None:
             ATENCAO, "Servidor sem WhatsApp de reserva",
             "Nada impede o produto de funcionar: cada usuário conecta o próprio "
             "número em Configurações. Quem não conectar não envia nem recebe.",
-            "Só defina as variáveis WHATSAPP_* se quiser um número padrão para "
-            "quem ainda não conectou o seu.",
+            "Só defina as variáveis WHATSAPP_* e SERVER_OWNER_USER_ID se quiser "
+            "um número no servidor para a conta dona da instalação.",
         ))
         return
 
@@ -333,6 +347,7 @@ def verificar(producao: Optional[bool] = None, db=None) -> Relatorio:
     rel = Relatorio(producao=producao)
     _checar_fundacao(rel)
     _checar_whatsapp(rel)
+    _checar_dono(rel)
 
     propria = db is None
     if propria:

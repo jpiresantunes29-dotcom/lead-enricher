@@ -1632,7 +1632,7 @@ function renderConversas(){
   // Serviço não configurado: a tela continua existindo e diz o que falta. Some
   // da tela é o que impede alguém de descobrir que a função existe.
   const aviso=st.configurado?'':`<div class="cv-warn">
-      <strong>WhatsApp desligado neste servidor.</strong>
+      <strong>Nenhum WhatsApp conectado nesta conta.</strong>
       Nada é enviado até configurar:
       <span class="cv-vars">${(st.faltando||[]).map(v=>`<code>${esc(v)}</code>`).join(' ')}</span>
       ${st.webhook_assinado?'':' <code>WHATSAPP_APP_SECRET</code>'}
@@ -2018,7 +2018,7 @@ function renderPainelConversa(det){
        <div class="cv-reply-sub" id="cv-msg">Ao responder, você assume a conversa e a IA para.</div>`
     : `<div class="cv-reply off">
          ${c.janela_aberta
-           ? 'WhatsApp desligado neste servidor.'
+           ? 'Nenhum WhatsApp conectado nesta conta.'
            : 'Passaram 24 h sem resposta do lead. Só um novo convite (pago) reabre a conversa.'}
        </div>`;
 

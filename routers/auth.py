@@ -1,13 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
-from slowapi import Limiter
 from sqlalchemy.orm import Session
 from models.database import get_db, Profile
-from middleware.auth import diagnostico, get_current_user, rate_limit_key
+from middleware.auth import diagnostico, get_current_user
+from middleware.limites import limiter
 
 router = APIRouter(prefix="/api", tags=["auth"])
-limiter = Limiter(key_func=rate_limit_key)
 
 # Sem `auto_error`: o diagnóstico precisa responder também para quem chega sem
 # credencial nenhuma — "o servidor tem chave para verificar login?" é metade da
