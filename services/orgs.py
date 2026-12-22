@@ -12,7 +12,18 @@ from sqlalchemy.orm import Session
 from models.database import Member, Org, Pipeline, Stage
 
 FUNIL_PADRAO = "Vendas"
-ETAPAS_PADRAO = ("Qualificação", "Reunião", "Proposta", "Negociação")
+#: Nome, chance de fechar (%) e dias até o negócio contar como parado.
+ETAPAS_PADRAO = (
+    ("Qualificação", 10, 7),
+    ("Reunião", 30, 10),
+    ("Proposta", 60, 10),
+    ("Negociação", 80, 15),
+)
+
+
+def etapas_padrao() -> list[Stage]:
+    return [Stage(name=nome, win_probability=chance, stale_days=dias, position=i)
+            for i, (nome, chance, dias) in enumerate(ETAPAS_PADRAO)]
 
 
 def membro_do_usuario(db: Session, user_id: str) -> Member:
@@ -24,9 +35,7 @@ def membro_do_usuario(db: Session, user_id: str) -> Member:
     db.add(org)
     db.flush()
     db.add(Member(user_id=user_id, org_id=org.id, role="admin"))
-    db.add(Pipeline(org_id=org.id, name=FUNIL_PADRAO, stages=[
-        Stage(name=nome, position=i) for i, nome in enumerate(ETAPAS_PADRAO)
-    ]))
+    db.add(Pipeline(org_id=org.id, name=FUNIL_PADRAO, stages=etapas_padrao()))
     try:
         db.commit()
     except IntegrityError:

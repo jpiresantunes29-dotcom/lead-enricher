@@ -109,7 +109,7 @@ def _ics_escape(value: str) -> str:
     )
 
 
-def build_ics(activity: Activity, lead: Lead) -> str:
+def build_ics(activity: Activity, lead: Optional[Lead]) -> str:
     """
     Gera um convite .ics (VCALENDAR) para uma atividade com due_at.
     Funciona com Outlook, Google e Apple Calendar — sem dependência externa.
@@ -123,7 +123,8 @@ def build_ics(activity: Activity, lead: Lead) -> str:
     def fmt(dt: datetime) -> str:
         return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    company = lead.company_name or lead.domain or "lead"
+    company = (lead.company_name or lead.domain) if lead else activity.deal_title
+    company = company or "lead"
     kind = "Reunião" if activity.type == "meeting" else "Follow-up"
     summary = _ics_escape(f"{kind} — {company}")
     description = _ics_escape(activity.notes or "")

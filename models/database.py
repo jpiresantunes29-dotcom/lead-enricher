@@ -238,7 +238,10 @@ class Activity(Base):
     __tablename__ = "activities"
 
     id = Column(Integer, primary_key=True, index=True)
-    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=False, index=True)
+    #: A atividade é de uma empresa ou de um negócio, nunca dos dois: assim,
+    #: apagar a empresa não leva junto as notas da venda.
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, index=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"), nullable=True, index=True)
     user_id = Column(String(36), nullable=False, index=True)
     type = Column(String(20), nullable=False)   # call | email | meeting | note | task
     outcome = Column(String(30), nullable=True)  # no_answer | busy | voicemail | talked | meeting_scheduled
@@ -254,6 +257,11 @@ class Activity(Base):
                                nullable=True)
 
     lead = orm_relationship("Lead", back_populates="activities")
+    deal = orm_relationship("Deal")
+
+    @property
+    def deal_title(self):
+        return self.deal.title if self.deal else None
 
 
 class CustomerDomain(Base):
@@ -965,10 +973,17 @@ class Stage(Base):
     pipeline_id = Column(Integer, ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(120), nullable=False)
     position = Column(Integer, nullable=False)
+    win_probability = Column(Integer, nullable=False, default=0)
+    #: Dias que um negócio pode ficar na etapa antes de contar como parado.
+    stale_days = Column(Integer)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
-    __table_args__ = (UniqueConstraint("pipeline_id", "position", name="uq_stage_position"),)
+    __table_args__ = (
+        UniqueConstraint("pipeline_id", "position", name="uq_stage_position"),
+        CheckConstraint("win_probability BETWEEN 0 AND 100", name="ck_stages_probability"),
+        CheckConstraint("stale_days > 0", name="ck_stages_stale_days"),
+    )
 
 
 class Deal(Base):
@@ -986,6 +1001,7 @@ class Deal(Base):
     currency = Column(String(3), nullable=False, default="BRL")
     status = Column(String(10), nullable=False, default="open")   # open | won | lost
     lost_reason = Column(String(300))
+    stage_since = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     closed_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

@@ -1,4 +1,6 @@
 """Funil de negócios: o caminho inteiro, as recusas e o isolamento entre contas."""
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -7,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from main import app
 from middleware.auth import get_current_user
-from models.database import Base, Lead, Member, Org, get_db
+from models.database import Activity, Base, Deal, Lead, Member, Org, get_db
 
 ANA = "ana-111"
 BIA = "bia-222"
@@ -154,3 +156,153 @@ def test_vendedor_ve_mas_nao_altera_negocio_do_colega(como, db):
     assert como(BIA).delete(url).status_code == 403
     assert como(ANA).delete(url).status_code == 204
     assert como(ANA).get(url).status_code == 404
+
+
+# ── Funis e etapas ───────────────────────────────────────────────────────────
+def _funil(cliente):
+    return cliente.get("/api/pipelines").json()[0]
+
+
+def test_editar_etapas_troca_ordem_cria_e_remove(como):
+    ana = como(ANA)
+    funil = _funil(ana)
+    a, b, c, d = funil["stages"]
+    novas = [{**c, "name": "Orçamento"}, a, {"name": "Assinatura", "win_probability": 95}, b]
+    salvo = ana.put(f"/api/pipelines/{funil['id']}", json={"name": "Comercial", "stages": novas})
+    assert salvo.status_code == 200, salvo.text
+    assert [e["name"] for e in salvo.json()["stages"]] == [
+        "Orçamento", "Qualificação", "Assinatura", "Reunião"]
+    assert salvo.json()["stages"][0]["id"] == c["id"]
+    assert _funil(ana) == salvo.json()
+
+
+def test_etapa_com_negocio_nao_sai(como):
+    ana = como(ANA)
+    funil = _funil(ana)
+    _criar(ana)
+    corpo = {"name": "Vendas", "stages": funil["stages"][1:]}
+    resp = ana.put(f"/api/pipelines/{funil['id']}", json=corpo)
+    assert resp.status_code == 409 and "Qualificação" in resp.json()["detail"]
+    assert _funil(ana) == funil
+
+
+@pytest.mark.parametrize("mexer", [
+    lambda e: [], lambda e: [e[0], e[0]], lambda e: [e[0], {**e[1], "name": " qualificação "}],
+    lambda e: [{**e[0], "win_probability": 101}], lambda e: [{**e[0], "stale_days": 0}],
+    lambda e: [{**e[0], "id": 999}],
+])
+def test_etapas_invalidas(como, mexer):
+    ana = como(ANA)
+    funil = _funil(ana)
+    resp = ana.put(f"/api/pipelines/{funil['id']}",
+                   json={"name": "Vendas", "stages": mexer(funil["stages"])})
+    assert resp.status_code in (409, 422)
+    assert _funil(ana) == funil
+
+
+def test_varios_funis(como):
+    ana = como(ANA)
+    primeiro = _funil(ana)["id"]
+    assert ana.delete(f"/api/pipelines/{primeiro}").status_code == 409
+    assert ana.post("/api/pipelines", json={"name": "Vendas"}).status_code == 409
+    segundo = ana.post("/api/pipelines", json={"name": "Parcerias"}).json()
+    _criar(ana, stage_id=segundo["stages"][0]["id"])
+    assert ana.get("/api/deals").json()["deals"] == []
+    assert len(ana.get(f"/api/deals?pipeline_id={segundo['id']}").json()["deals"]) == 1
+    assert ana.delete(f"/api/pipelines/{segundo['id']}").status_code == 409
+    assert ana.delete(f"/api/pipelines/{primeiro}").status_code == 204
+
+
+def test_funil_de_outra_conta_e_de_vendedor(como, db):
+    funil = _funil(como(ANA))
+    corpo = {"name": "x", "stages": funil["stages"]}
+    url = f"/api/pipelines/{funil['id']}"
+    assert como("caio-3").put(url, json=corpo).status_code == 404
+    assert como("caio-3").delete(url).status_code == 404
+    assert como("caio-3").get(f"/api/deals?pipeline_id={funil['id']}").status_code == 404
+    db.add(Member(user_id=BIA, org_id=db.get(Member, ANA).org_id, role="seller"))
+    db.commit()
+    assert como(BIA).put(url, json=corpo).status_code == 403
+    assert como(BIA).post("/api/pipelines", json={"name": "y"}).status_code == 403
+
+
+# ── Filtros, lote e duplicado ────────────────────────────────────────────────
+def _titulos(cliente, filtro):
+    return {n["title"] for n in cliente.get(f"/api/deals?{filtro}").json()["deals"]}
+
+
+def test_filtros(como, db):
+    ana = como(ANA)
+    url = f"/api/deals/{_criar(ana, title='Site 100%', value_cents=500)['id']}"
+    _criar(ana, title="Contrato", value_cents=9000, lead_id=_lead(db, ANA))
+    parado = _criar(ana, title="Antigo")["id"]
+    ana.post(f"{url}/activities", json={"type": "task", "due_at": "2020-01-01T10:00:00Z"})
+    db.get(Deal, parado).stage_since = datetime(2020, 1, 1, tzinfo=UTC)
+    db.commit()
+    assert _titulos(ana, "q=acme") == {"Contrato"}
+    assert _titulos(ana, "q=%25") == {"Site 100%"}
+    assert _titulos(ana, "min_cents=500&max_cents=8000") == {"Site 100%"}
+    assert _titulos(ana, "attention=overdue") == {"Site 100%"}
+    assert _titulos(ana, "attention=no_task") == {"Contrato", "Antigo"}
+    assert _titulos(ana, "attention=stale") == {"Antigo"}
+    assert ana.get("/api/deals").json()["forecast_cents"] == 950
+
+
+def test_lote_pula_o_que_nao_pode(como):
+    ana = como(ANA)
+    a, b = _criar(ana, title="A")["id"], _criar(ana, title="B")["id"]
+    alheio = _criar(como(BIA), title="C")["id"]
+    ana = como(ANA)
+    ana.post(f"/api/deals/{b}/close", json={"status": "won"})
+    ids = [a, b, alheio]
+
+    def lote(**corpo):
+        return ana.post("/api/deals/bulk", json={"ids": ids, **corpo})
+
+    assert lote(action="move", to_stage_id=_etapas(ana)[2]).json() == {"done": 1, "skipped": 2}
+    assert lote(action="lost").status_code == 422
+    assert lote(action="move").status_code == 422
+    assert lote(action="lost", reason="Preço").json()["done"] == 1
+    assert lote(action="open").json()["done"] == 2
+    assert lote(action="delete").json() == {"done": 2, "skipped": 1}
+    assert como(BIA).get(f"/api/deals/{alheio}").status_code == 200
+
+
+def test_avisa_duplicado_e_deixa_confirmar(como, db):
+    ana = como(ANA)
+    lead = _lead(db, ANA)
+    primeiro = _criar(ana, lead_id=lead)
+    corpo = {"title": "Outro", "lead_id": lead}
+    aviso = ana.post("/api/deals", json=corpo)
+    assert aviso.status_code == 409
+    assert aviso.json()["detail"]["duplicate"]["id"] == primeiro["id"]
+    assert ana.post("/api/deals", json={**corpo, "allow_duplicate": True}).status_code == 201
+    _criar(ana, title="Avulso")
+    assert ana.post("/api/deals", json={"title": " avulso "}).status_code == 409
+    assert como(BIA).post("/api/deals", json={"title": "Avulso"}).status_code == 201
+
+
+# ── Notas e tarefas ──────────────────────────────────────────────────────────
+def test_notas_e_tarefas_do_negocio(como, db):
+    ana = como(ANA)
+    lead = _lead(db, ANA)
+    url = f"/api/deals/{_criar(ana, lead_id=lead)['id']}"
+    assert ana.post(f"{url}/activities", json={"type": "note", "notes": " "}).status_code == 422
+    assert ana.post(f"{url}/activities", json={"type": "task"}).status_code == 422
+    nota = ana.post(f"{url}/activities", json={"type": "note", "notes": "Pediu desconto"}).json()
+    tarefa = ana.post(f"{url}/activities", json={
+        "type": "call", "due_at": "2020-01-01T10:00:00-03:00"}).json()
+    assert tarefa["due_at"].startswith("2020-01-01T13:00:00")
+    assert ana.get("/api/deals").json()["deals"][0]["next_due_at"].startswith("2020-01-01T13")
+    pendente, = ana.get("/api/activities/pending").json()
+    assert (pendente["deal_title"], pendente["lead_id"]) == ("Site novo", None)
+    assert "Site novo" in ana.get(f"/api/activities/{tarefa['id']}/ics").text
+
+    ana.patch(f"/api/activities/{tarefa['id']}", json={"completed": True})
+    assert ana.get("/api/deals").json()["deals"][0]["next_due_at"] is None
+    assert como(BIA).post(f"{url}/activities", json={
+        "type": "note", "notes": "x"}).status_code == 404
+    assert como(ANA).delete(f"{url}/activities/{nota['id']}").status_code == 204
+    assert [a["id"] for a in ana.get(url).json()["activities"]] == [tarefa["id"]]
+    ana.delete(url)
+    assert db.query(Activity).count() == 0

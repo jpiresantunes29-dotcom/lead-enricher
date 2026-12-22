@@ -218,7 +218,9 @@ class ActivityOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    lead_id: int
+    lead_id: Optional[int] = None
+    deal_id: Optional[int] = None
+    deal_title: Optional[str] = None
     type: str
     outcome: Optional[str] = None
     notes: Optional[str] = None
