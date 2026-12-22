@@ -15,6 +15,7 @@ from models.database import (
     Activity, Base, CatalogItem, Contact, CustomField, Deal, Lead, Member, Org, Pipeline,
     SavedFilter, Stage, Tag, get_db,
 )
+from routers import filters
 from services import filtros
 from services.filtros import FiltroInvalido, aplicar_filtro, conferir, filtro_pedido
 
