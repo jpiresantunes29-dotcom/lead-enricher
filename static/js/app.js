@@ -1268,7 +1268,7 @@ function renderResult(data,novo){
       <div class="result-tier-reason" id="result-tier-reason" style="display:none"></div>
     </div>
     <div class="crm-slot" id="crm-slot"></div>
-    <div id="quem-decide"></div>
+    <div class="crm-slot" id="quem-decide"></div>
     <section class="about" aria-labelledby="about-title">
       <h4 id="about-title">${IC_SPARK} Sobre a empresa</h4>
       <div class="about-body" id="ai-box" tabindex="-1" aria-live="polite"></div>
@@ -4035,7 +4035,12 @@ function _secIntegracoes(webhook,lusha){
 
   return`
     <div class="panel panel-pad">
-      ${_setHead(IC_PLUG,'Seu CRM','Envie leads para Zapier, Make, Power Automate ou um sistema próprio.')}
+      ${_setHead(IC_PLUG,'Seu CRM','Dynamics, HubSpot, Pipedrive ou uma planilha de clientes.')}
+      <div id="crm-leitura"></div>
+    </div>
+
+    <div class="panel panel-pad">
+      ${_setHead(IC_PLUG,'Enviar para outro sistema','Mande leads para Zapier, Make, Power Automate ou um sistema próprio.')}
       ${connCard}
       <div class="set-form">
         <div class="set-field">
@@ -4047,7 +4052,7 @@ function _secIntegracoes(webhook,lusha){
           <input id="crm-secret" class="set-input" placeholder="Uma frase que só você e seu sistema sabem" autocomplete="off" spellcheck="false"/>
         </div>
         <div class="set-actions">
-          <button class="set-btn primary" onclick="saveCrmWebhook()">${webhook?'Atualizar':'Conectar CRM'}</button>
+          <button class="set-btn primary" onclick="saveCrmWebhook()">${webhook?'Atualizar':'Conectar'}</button>
         </div>
         <p id="crm-feedback" class="set-feedback"></p>
       </div>
@@ -4389,7 +4394,7 @@ function _lushaSaldo(lusha){
   const uso=(lim&&lim.restante!==null&&lim.restante!==undefined&&lim.limite)
     ?`<div class="lu-linha">Requisições hoje: ${lim.limite-lim.restante} de ${lim.limite}</div>`:'';
 
-  return `<div id="crm-leitura"></div><div class="lu-box">
+  return `<div class="lu-box">
     <div class="lu-topo">${saldo}</div>
     ${uso}
     <div class="lu-custos">
