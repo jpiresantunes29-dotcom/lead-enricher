@@ -3,10 +3,11 @@
 /* ══════ ÁREAS ══════ */
 /* Fonte única do menu. Item: [rota, nome, ícone, id do contador]. */
 const AREAS=[
-  {itens:[['inicio','Início','casa'],['conversas','Conversas','balao','nav-wa-count'],['chat','Assistente','brilho']]},
-  {id:'vendas',nome:'Vendas',itens:[['negocios','Negócios','funil'],['orcamentos','Orçamentos','documento'],['contatos','Contatos','pessoas'],['history','Empresas','predio'],['produtos','Produtos','caixa']]},
-  {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario'],['agenda','Fila de contato','telefone','nav-today-count'],['agendamento','Link de agendamento','calendario']]},
-  {id:'prospeccao',nome:'Prospecção',itens:[['','Analisar empresa','lupa'],['lote','Análise em lote','camadas'],['import','Importar planilha','entrada'],['sheet','Planilha','tabela'],['pipeline','Estágios','colunas'],['captacao','Captação','entrada']]},
+  {itens:[['inicio','Início','casa'],['chat','Assistente','brilho']]},
+  {id:'prospeccao',nome:'Prospecção',itens:[['','Buscar empresa','lupa']]},
+  {id:'crm',nome:'CRM',itens:[['captacao','Leads','entrada'],['negocios','Negócios','funil'],['orcamentos','Orçamentos','documento'],['produtos','Produtos','caixa'],['empresas','Empresas','predio'],['contatos','Pessoas','pessoas']]},
+  {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario','nav-today-count']]},
+  {id:'comunicacao',nome:'Comunicação',itens:[['conversas','Conversas','balao','nav-wa-count'],['agendamento','Agendamento','relogio']]},
   {id:'analises',nome:'Análises',itens:[['relatorios','Relatórios','grafico'],['dashboard','Indicadores','alvo']]},
 ];
 const ICONES={
@@ -20,6 +21,7 @@ const ICONES={
   pessoas:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.5A6.5 6.5 0 0 1 21.5 20"/>',
   predio:'<path d="M4 21V4h10v17M14 9h6v12M2 21h20"/><path d="M8 8h2M8 12h2M8 16h2M17 13h0M17 17h0"/>',
   calendario:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+  relogio:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
   telefone:'<path d="M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2z"/>',
   lupa:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/>',
   camadas:'<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',

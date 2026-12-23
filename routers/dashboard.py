@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from models.database import get_db, utcnow, Lead, Activity, HIDDEN_LEAD_STATUSES
+from models.database import get_db, utcnow, Lead, Activity, Deal, HIDDEN_LEAD_STATUSES
 from services.atividades import sem_negocio_encerrado
 from services.empresas import visiveis
 from middleware.auth import get_current_user
@@ -61,7 +61,9 @@ def dashboard_metrics(
     followups_pendentes = pendentes_q.count()
     followups_atrasados = pendentes_q.filter(Activity.due_at < now).count()
 
-    oportunidades = sum(funil.get(s, 0) for s in ("oportunidade", "ganho"))
+    # A venda anda em Negócios: conta a empresa do período que já tem um.
+    com_negocio = db.query(Deal.id).filter(Deal.lead_id == Lead.id).exists()
+    oportunidades = leads_q.filter(com_negocio).count()
 
     return {
         "period_days": days,
@@ -71,6 +73,8 @@ def dashboard_metrics(
         "taxa_reuniao": round(reunioes / ligacoes, 3) if ligacoes else 0.0,
         "conversao_oportunidade": round(oportunidades / leads_pesquisados, 3) if leads_pesquisados else 0.0,
         "funil_por_estagio": funil,
+        "empresas_com_negocio": db.query(Lead.id).filter(
+            visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES), com_negocio).count(),
         "followups_pendentes": followups_pendentes,
         "followups_atrasados": followups_atrasados,
     }

@@ -28,9 +28,8 @@ function fecharGaveta(){
 const CRIAR=[
   ['Negócio','funil',()=>openDealForm()],
   ['Pessoa','pessoas',()=>openContactForm()],
-  ['Atividade','calendario',()=>openActivityForm()],
-  ['Análise de empresa','lupa',()=>irPara('')],
-  ['Importar planilha','entrada',()=>irPara('import')],
+  ['Atividade','calendario',()=>openNewActivity()],
+  ['Empresas','predio',()=>openAddCompanies()],
 ];
 function criarNovo(i){
   document.getElementById('criar-menu').hidePopover();
@@ -41,7 +40,7 @@ function criarNovo(i){
 /* ══════ BUSCA GERAL ══════ */
 const BUSCA_TIPOS=[
   ['deals','Negócios','funil',id=>nav('negocio-'+id)],
-  ['contacts','Contatos','pessoas',id=>nav('contato-'+id)],
+  ['contacts','Pessoas','pessoas',id=>nav('contato-'+id)],
   ['companies','Empresas','predio',id=>loadLeadIntoView(id)],
 ];
 let _buscaEspera,_buscaCarga=0;
@@ -118,7 +117,7 @@ function renderInicio(d){
     </div>
     <div class="ini-cols">
       <section class="panel"><header class="ini-tit"><h2>Para fazer agora</h2><a class="btn-link" href="#followups">Ver atividades</a></header>
-        ${tarefas?`<ul class="ini-tarefas">${tarefas}</ul>`:`<div class="muted-box">Nenhuma tarefa atrasada ou para hoje. <button type="button" class="empty-cta" onclick="openActivityForm()">Marcar atividade</button></div>`}</section>
+        ${tarefas?`<ul class="ini-tarefas">${tarefas}</ul>`:`<div class="muted-box">Nenhuma tarefa atrasada ou para hoje. <button type="button" class="empty-cta" onclick="openNewActivity()">Marcar atividade</button></div>`}</section>
       <section class="panel"><header class="ini-tit"><h2>${esc(d.pipeline.name)}</h2><a class="btn-link" href="#negocios">Abrir o funil</a></header>
         ${d.open.count?`<ol class="ini-funil">${d.pipeline.stages.map(s=>`<li><span>${esc(s.name)}</span><small>${negocios(s.count)}</small><b>${dealMoney(s.value_cents)}</b>
           ${s.value_cents?`<i style="width:${Math.round(s.value_cents/maior*100)}%"></i>`:''}</li>`).join('')}</ol>`

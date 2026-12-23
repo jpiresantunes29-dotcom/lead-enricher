@@ -2,7 +2,7 @@
 Fluxo comercial automatizado: cadência por lead, agenda do dia, agendamento
 em lote e base de clientes do time. Ver docs/FLUXO_COMERCIAL_API.md.
 """
-from datetime import datetime, timedelta, UTC
+from datetime import date, datetime, timedelta, UTC
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from middleware.auth import get_current_user
 from routers.deals import membro_atual
 from models.database import (
-    get_db, Activity, CustomerDomain, DecisionMaker, Lead, HIDDEN_LEAD_STATUSES,
+    get_db, Activity, CustomerDomain, Deal, DecisionMaker, Lead, Member, HIDDEN_LEAD_STATUSES,
 )
 from models.schemas import (
     ActivityOut, CadenciaRequest, ClientesRequest, LeadOut, LoteRequest,
@@ -38,6 +38,20 @@ def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
     return lead
+
+
+#: Resultados em que a empresa já passou da prospecção.
+_VIRA_NEGOCIO = ("qualificado_com_demanda", "ganho", "perdido")
+
+
+def _negocio_da_empresa(db: Session, membro: Member, lead: Lead, resultado: str) -> Dict:
+    """Se cabe oferecer um negócio novo e qual já está aberto para esta empresa."""
+    if resultado not in _VIRA_NEGOCIO:
+        return {"offer": False, "open_id": None}
+    aberto = (db.query(Deal.id).filter(Deal.org_id == membro.org_id, Deal.lead_id == lead.id,
+                                       Deal.status == "open")
+              .order_by(Deal.id.desc()).limit(1).scalar())
+    return {"offer": aberto is None, "open_id": aberto}
 
 
 def _cadencia_out(db: Session, lead: Lead) -> Dict:
@@ -70,6 +84,7 @@ def post_cadencia(
     body: CadenciaRequest,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(membro_atual),
 ):
     """O vendedor diz o que aconteceu; a próxima tarefa nasce sozinha."""
     user_id = _user(current_user)
@@ -89,18 +104,59 @@ def post_cadencia(
         "lead": LeadOut.model_validate(lead).model_dump(mode="json"),
         "criadas": [ActivityOut.model_validate(a).model_dump(mode="json") for a in r["criadas"]],
         "cadencia": _cadencia_out(db, lead),
+        "deal": _negocio_da_empresa(db, membro, lead, body.resultado),
     }
 
 
 # ── Agenda do dia ────────────────────────────────────────────────────────────
 
-def _dia_ou_hoje(dia: Optional[str]):
+def dia_ou_hoje(dia: Optional[str]) -> date:
     if not dia:
         return datetime.now(UTC).astimezone(cad.TZ).date()
     try:
         return datetime.strptime(dia, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=422, detail="Data inválida. Use AAAA-MM-DD.")
+
+
+def limites_do_dia(dia: date) -> tuple:
+    """[início, fim) do dia em Brasília, em UTC."""
+    return (cad._local(dia, datetime.min.time()),
+            cad._local(dia + timedelta(days=1), datetime.min.time()))
+
+
+def itens_da_fila(db: Session, pares: List[tuple], current_user: dict) -> List[Dict]:
+    """
+    Cada (atividade, empresa) com o contato e os links prontos. Número fixo de
+    consultas; quem chama já traz `Lead.decision_makers` carregado.
+    """
+    marcar_em_lote(db, {lead.id: (lead, lead.decision_makers) for _, lead in pares}.values())
+    dm_ids = {a.decision_maker_id for a, _ in pares if a.decision_maker_id}
+    dms = {d.id: d for d in db.query(DecisionMaker).filter(DecisionMaker.id.in_(dm_ids))} \
+        if dm_ids else {}
+    # Nome de quem assina a mensagem: o do cadastro (login Google traz), nunca
+    # adivinhado do e-mail — "ana.souza29" viraria "Ana Souza29".
+    meta = current_user.get("user_metadata") or {}
+    nome = (meta.get("full_name") or meta.get("name") or "").strip()
+    remetente = nome.split(" ")[0] if nome else ""
+
+    itens = []
+    for act, lead in pares:
+        dm = dms.get(act.decision_maker_id) or cad.contato_principal(lead)
+        itens.append({
+            "activity": ActivityOut.model_validate(act).model_dump(mode="json"),
+            "lead": {
+                "id": lead.id, "domain": lead.domain, "company_name": lead.company_name,
+                "tier": lead.tier, "cadence": lead.cadence,
+                "cadence_attempt": lead.cadence_attempt or 0, "phone": lead.phone,
+            },
+            "contato": {
+                "id": dm.id, "name": dm.name, "title": dm.title_found,
+                "phone": dm.phone, "email": cad._email_de(dm), "linkedin_url": dm.linkedin_url,
+            } if dm else None,
+            "acao": cad.acao_de(act, lead, dm, remetente),
+        })
+    return itens
 
 
 @router.get("/agenda")
@@ -114,9 +170,8 @@ def agenda(
     tarefa vencida é a que mais custa — o lead esfria um pouco a cada dia.
     """
     user_id = _user(current_user)
-    alvo = _dia_ou_hoje(dia)
-    inicio = cad._local(alvo, datetime.min.time())
-    fim = inicio + timedelta(days=1)
+    alvo = dia_ou_hoje(dia)
+    inicio, fim = limites_do_dia(alvo)
 
     rows = (
         db.query(Activity, Lead)
@@ -134,7 +189,6 @@ def agenda(
         .order_by(Lead.tier.asc().nullslast(), Activity.due_at.asc())
         .all()
     )
-    marcar_em_lote(db, {lead.id: (lead, lead.decision_makers) for _, lead in rows}.values())
     de_negocios = (
         sem_negocio_encerrado(db.query(Activity))
         .options(joinedload(Activity.deal))
@@ -144,32 +198,9 @@ def agenda(
         )
         .order_by(Activity.due_at.asc()).all()
     )
-    dm_ids = {a.decision_maker_id for a, _ in rows if a.decision_maker_id}
-    dms = {d.id: d for d in db.query(DecisionMaker).filter(DecisionMaker.id.in_(dm_ids))} \
-        if dm_ids else {}
-    # Nome de quem assina a mensagem: o do cadastro (login Google traz), nunca
-    # adivinhado do e-mail — "jpires.antunes29" viraria "Jpires Antunes29".
-    meta = current_user.get("user_metadata") or {}
-    nome = (meta.get("full_name") or meta.get("name") or "").strip()
-    remetente = nome.split(" ")[0] if nome else ""
-
     atrasadas, hoje = [], []
     por_tier: Dict[str, int] = {}
-    for act, lead in rows:
-        dm = dms.get(act.decision_maker_id) or cad.contato_principal(lead)
-        item = {
-            "activity": ActivityOut.model_validate(act).model_dump(mode="json"),
-            "lead": {
-                "id": lead.id, "domain": lead.domain, "company_name": lead.company_name,
-                "tier": lead.tier, "cadence": lead.cadence,
-                "cadence_attempt": lead.cadence_attempt or 0, "phone": lead.phone,
-            },
-            "contato": {
-                "id": dm.id, "name": dm.name, "title": dm.title_found,
-                "phone": dm.phone, "email": cad._email_de(dm), "linkedin_url": dm.linkedin_url,
-            } if dm else None,
-            "acao": cad.acao_de(act, lead, dm, remetente),
-        }
+    for (act, lead), item in zip(rows, itens_da_fila(db, rows, current_user)):
         due = act.due_at if act.due_at.tzinfo else act.due_at.replace(tzinfo=UTC)
         (atrasadas if due < inicio else hoje).append(item)
         chave = str(lead.tier) if lead.tier else "sem_tier"
