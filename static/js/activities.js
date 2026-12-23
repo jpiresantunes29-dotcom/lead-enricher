@@ -1,10 +1,11 @@
-/* Atividades (#followups): lista e calendário.
+/* Atividades (#followups): Meu trabalho (my-work.js), lista e calendário.
    Usa de deals.js: funnelApi, dealDialog, dealNotice, dealFail, dealLocal e dealWhen. */
 
 const ATV_TIPOS={task:'Tarefa',meeting:'Reunião',call:'Ligação',email:'E-mail'};
 const ATV_DIAS=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'];
-const ATV_CHAVE='le_atv_view';
-let _atvVisao=(()=>{try{return localStorage.getItem(ATV_CHAVE)==='calendario'?'calendario':'lista';}catch(e){return 'lista';}})();
+const ATV_CHAVE='le_atividades_aba';
+const ATV_VISOES={trabalho:'Meu trabalho',lista:'Lista',calendario:'Calendário'};
+let _atvVisao=(()=>{try{const v=localStorage.getItem(ATV_CHAVE);return ATV_VISOES[v]?v:'trabalho';}catch(e){return 'trabalho';}})();
 let _atvFiltro={status:'open',type:'',period:'',q:'',page:1};
 let _calModo='mes';
 let _calData=new Date();
@@ -60,6 +61,7 @@ async function _atvTudo([inicio,fim],carga){
 }
 
 async function loadActivities(silencioso=false){
+  if(_atvVisao==='trabalho')return loadMyWork(silencioso);
   const carga=++_atvCarga,body=document.getElementById('followups-body');
   if(!silencioso){dealNotice('');body.innerHTML=_atvAbas()+_atvSkeleton;}
   try{
@@ -84,14 +86,22 @@ async function loadActivities(silencioso=false){
 }
 
 function _atvAbas(){
-  const aba=(v,t)=>`<button type="button" aria-pressed="${_atvVisao===v}" onclick="setAtvVisao('${v}')">${t}</button>`;
-  return `<div class="deal-tabs" role="group" aria-label="Como ver as atividades">${aba('lista','Lista')}${aba('calendario','Calendário')}</div>`;
+  return `<div class="deal-tabs" role="group" aria-label="Como ver as atividades">${Object.entries(ATV_VISOES).map(([v,t])=>
+    `<button type="button" aria-pressed="${_atvVisao===v}" onclick="setAtvVisao('${v}')">${t}</button>`).join('')}</div>`;
 }
 
 function setAtvVisao(v){
   _atvVisao=v;
   try{localStorage.setItem(ATV_CHAVE,v);}catch(e){}
   loadActivities();
+  document.querySelector('#followups-body .deal-tabs [aria-pressed="true"]')?.focus();
+}
+
+/* Para abrir de outra tela já na aba certa: 'trabalho', 'lista' ou 'calendario'. */
+function openActivitiesTab(v){
+  _atvVisao=v;
+  try{localStorage.setItem(ATV_CHAVE,v);}catch(e){}
+  nav('followups');
 }
 
 /* ══════ LISTA ══════ */
@@ -101,16 +111,29 @@ function _atvOrigem(a){
   return '';
 }
 
+/* Quem procurar e os atalhos de contato; só vêm nas tarefas do Meu trabalho. */
+function _atvContato(a){
+  const c=a.contato,ac=a.acao;
+  if(!ac)return '';
+  const link=(url,esquema,texto,fora)=>{
+    const href=_safeHref(url,[esquema]);
+    return href?`<a class="btn-link" href="${esc(href)}"${fora?' target="_blank" rel="noopener"':''}>${texto}</a>`:'';
+  };
+  return `<div class="atv-contato">${c?`<span>${esc(c.name||'Contato')}${c.title?`, ${esc(c.title)}`:''}</span>`:''}
+    ${link(ac.tel_url,'tel:','Ligar')}${link(ac.whatsapp_url,'https://','WhatsApp',true)}${link(ac.mailto_url,'mailto:','E-mail')}</div>`;
+}
+
 function _atvLinha(a){
   const id=Number(a.id);
   return `<li class="${a.completed_at?'atv-feita':''}">
     <div class="atv-info"><strong>${esc(atvTipo(a))}</strong> ${_atvOrigem(a)}
       <div><time datetime="${esc(a.due_at)}" class="${atvAtrasada(a)?'atraso':''}">${dealWhen(a.due_at)}</time>${a.completed_at?`<span>concluída em ${dealWhen(a.completed_at)}</span>`:''}</div>
-      ${a.notes?`<p>${esc(a.notes)}</p>`:''}</div>
+      ${a.notes?`<p>${esc(a.notes)}</p>`:''}${_atvContato(a)}</div>
     <div class="deal-row-act">
       ${a.completed_at
         ?`<button type="button" class="btn-outline" onclick="atvConcluir(${id},false)">Reabrir</button>`
         :`<button type="button" class="btn-outline" onclick="atvConcluir(${id},true)">Concluir</button>
+          ${a.step?'':`<button type="button" class="btn-outline" onclick="atvResultado(${id})">Registrar resultado</button>`}
           <button type="button" class="btn-outline" onclick="atvReagendar(${id})">Reagendar</button>`}
       ${a.type==='meeting'?`<button type="button" class="btn-outline" onclick="downloadIcs(${id})">Convite .ics</button>`:''}
     </div></li>`;
@@ -342,41 +365,99 @@ function atvDetalhe(id){
   });
 }
 
-/* ══════ NOVA ATIVIDADE ══════ */
-async function _atvVinculos(){
-  const [quadro,leads]=await Promise.all([funnelApi('/api/deals'),funnelApi('/api/leads?per_page=100')]);
-  // O quadro traz um funil por vez.
-  const outros=await Promise.all((quadro.pipelines||[]).filter(p=>p.id!==quadro.pipeline?.id)
-    .map(p=>funnelApi('/api/deals?pipeline_id='+Number(p.id))));
-  return {negocios:[quadro,...outros].flatMap(q=>q.deals),empresas:leads};
-}
+/* ══════ RESULTADO ══════ */
+const ATV_RESULTADOS={no_answer:'Não atendeu',busy:'Ocupado',voicemail:'Caixa postal',talked:'Conversei',meeting_scheduled:'Reunião marcada'};
 
-async function openActivityForm(data=null){
-  const dlg=document.getElementById('deal-dialog'),tela=location.hash;
-  let vinculos;
-  try{vinculos=await _atvVinculos();}catch(e){dealFail(e);return;}
-  if(dlg.open||location.hash!==tela)return;
-  if(!data){data=new Date();data.setHours(data.getHours()+1,0,0,0);}
-  const grupo=(rotulo,prefixo,lista,nome)=>lista.length
-    ?`<optgroup label="${rotulo}">${lista.map(x=>`<option value="${prefixo}:${Number(x.id)}">${esc(nome(x))}</option>`).join('')}</optgroup>`:'';
+/* Conclui com o que aconteceu; a próxima tentativa ou a reunião nasce no servidor. */
+function atvResultado(id){
+  const a=_atvItens.find(x=>x.id===id);
+  if(!a)return;
+  const contato=a.type==='call'||a.type==='task',nome=atvNome(a);
   dealDialog({
-    titulo:'Nova atividade',acao:'Criar atividade',
-    campos:`<label>Tipo<select name="type">${Object.entries(ATV_TIPOS).map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
-      <label>Data e hora<input type="datetime-local" name="due_at" required value="${dealLocal(data)}"></label>
-      <label>Descrição<textarea name="notes" rows="3" maxlength="2000" placeholder="O que precisa ser feito"></textarea></label>
-      <label>Negócio ou empresa<select name="link" required><option value="">Escolha…</option>
-        ${grupo('Negócios abertos','d',vinculos.negocios,n=>n.title)}
-        ${grupo('Empresas','l',vinculos.empresas,l=>l.company_name||l.domain||'Empresa '+l.id)}</select></label>`,
+    titulo:'Registrar resultado',acao:'Salvar',
+    campos:`<p>${esc(atvTipo(a))}${nome?`: <strong>${esc(nome)}</strong>`:''}</p>
+      ${contato?`<label>O que aconteceu?<select name="outcome" autofocus onchange="this.form.elements.meeting_at.closest('label').hidden=this.value!=='meeting_scheduled'">
+        <option value="">Só concluir com anotação</option>${Object.entries(ATV_RESULTADOS).map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label hidden>Data e hora da reunião<input type="datetime-local" name="meeting_at" value="${_dtLocalPadrao()}"></label>`:''}
+      <label>Anotação<textarea name="notes" rows="3" maxlength="2000"${contato?'':' autofocus'} placeholder="O que foi combinado"></textarea></label>`,
     enviar:async form=>{
-      const {type,due_at,notes,link}=form.elements;
-      const quando=new Date(due_at.value);
-      if(isNaN(quando))throw _campoInvalido('due_at','Escolha a data e a hora.');
-      if(!link.value)throw _campoInvalido('link','Escolha um negócio ou uma empresa.');
-      const [alvo,id]=link.value.split(':');
-      await funnelApi(`/api/${alvo==='d'?'deals':'leads'}/${Number(id)}/activities`,'POST',
-        {type:type.value,notes:notes.value.trim(),due_at:quando.toISOString()});
-      await (location.hash==='#inicio'?loadInicio():_atvMudou());
-      dealNotice('Atividade criada.');
+      const outcome=form.elements.outcome?.value||null,notes=form.elements.notes.value.trim(),corpo={outcome,notes};
+      if(!outcome&&!notes)throw _campoInvalido(contato?'outcome':'notes','Diga o que aconteceu.');
+      if(outcome==='meeting_scheduled'){
+        const quando=new Date(form.elements.meeting_at.value);
+        if(isNaN(quando))throw _campoInvalido('meeting_at','Escolha a data e a hora.');
+        corpo.meeting_at=quando.toISOString();
+      }
+      const r=await funnelApi(`/api/my-work/activities/${Number(id)}/result`,'POST',corpo);
+      await _atvMudou();
+      dealNotice(r.message);
     },
   });
+}
+
+/* ══════ NOVA ATIVIDADE ══════ */
+let _atvEspera,_atvBusca=0;
+
+/* Procura no servidor: a lista de empresas pode ter milhares. */
+function atvBuscarVinculo(campo){
+  clearTimeout(_atvEspera);
+  const carga=++_atvBusca,q=campo.value.trim(),lista=campo.form.querySelector('.atv-achados');
+  const escolhido=lista.querySelector('input:checked')?.closest('label');
+  const mostrar=html=>{lista.innerHTML=html;if(escolhido)lista.prepend(escolhido);};
+  if(q.length<2){mostrar('');return;}
+  _atvEspera=setTimeout(async()=>{
+    try{
+      const r=await funnelApi('/api/search?q='+encodeURIComponent(q));
+      if(carga!==_atvBusca||!lista.isConnected)return;
+      const opcoes=[...r.deals.map(x=>['d',x,'Negócio']),...r.companies.map(x=>['l',x,'Empresa'])]
+        .filter(([p,x])=>escolhido?.firstElementChild.value!==`${p}:${x.id}`);
+      mostrar(opcoes.map(([p,x,tipo])=>`<label class="deal-check"><input type="radio" name="link" value="${p}:${Number(x.id)}">
+        <span>${esc(x.name)} <small>${tipo}${x.detail?`, ${esc(x.detail)}`:''}</small></span></label>`).join('')
+        ||`<p class="deal-muted">Nada encontrado para “${esc(q)}”.</p>`);
+    }catch(e){if(carga===_atvBusca&&e.message!=='not_authenticated')mostrar(`<p role="alert">${esc(e.message)}</p>`);}
+  },200);
+}
+
+/* Abre de qualquer tela. Aceita empresa {id,name}, pessoa {id,name,lead} ou
+   negócio {id,title}; `onCreated` atualiza a tela de quem chamou. */
+function openNewActivity({lead=null,contact=null,deal=null,type='task',when=null,notes='',onCreated=null}={}){
+  if(!_profile){openAuthModal();return;}
+  const empresa=lead||contact?.lead||null;
+  const fixo=deal?['deals',deal.id,'Negócio',deal.title||deal.name]:empresa?['leads',empresa.id,'Empresa',empresa.name]:null;
+  if(!when){when=new Date();when.setHours(when.getHours()+1,0,0,0);}
+  const texto=notes||(contact?.name?`Falar com ${contact.name}`:'');
+  dealDialog({
+    titulo:'Nova atividade',acao:'Criar atividade',
+    campos:`${fixo?`<p>${fixo[2]}: <strong>${esc(fixo[3]||'sem nome')}</strong></p>`
+      :`<div class="atv-vinculo">${contact?'<p>Esta pessoa ainda não tem empresa. Escolha onde guardar a atividade.</p>':''}
+        <label>Negócio ou empresa<input type="search" name="busca" maxlength="200" autocomplete="off" autofocus placeholder="Digite pelo menos 2 letras do nome"
+          oninput="atvBuscarVinculo(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label>
+        <div class="atv-achados" role="radiogroup" aria-label="Negócios e empresas encontrados" aria-live="polite"></div></div>`}
+      <label>Tipo<select name="type"${fixo?' autofocus':''}>${Object.entries(ATV_TIPOS).map(([v,t])=>`<option value="${v}"${v===type?' selected':''}>${t}</option>`).join('')}</select></label>
+      <label>Data e hora<input type="datetime-local" name="due_at" required value="${dealLocal(when)}"></label>
+      <label>Descrição<textarea name="notes" rows="3" maxlength="2000" placeholder="O que precisa ser feito">${esc(texto)}</textarea></label>`,
+    enviar:async form=>{
+      const f=form.elements,quando=new Date(f.due_at.value);
+      const [alvo,id]=fixo||(form.querySelector('[name=link]:checked')?.value.replace('d:','deals:').replace('l:','leads:').split(':')||[]);
+      if(!id)throw _campoInvalido('busca','Escolha um negócio ou uma empresa da lista.');
+      if(isNaN(quando))throw _campoInvalido('due_at','Escolha a data e a hora.');
+      await funnelApi(`/api/${alvo}/${Number(id)}/activities`,'POST',
+        {type:f.type.value,notes:f.notes.value.trim(),due_at:quando.toISOString()});
+      await _atvCriada(onCreated);
+    },
+  });
+}
+
+const openActivityForm=(data=null)=>openNewActivity({when:data});
+
+async function _atvCriada(onCreated){
+  const naTela=v=>document.getElementById('view-'+v)?.classList.contains('active');
+  loadTodayFollowupsCount();
+  if(onCreated)await onCreated();
+  else if(naTela('followups'))await loadActivities(true);
+  else if(naTela('inicio'))await loadInicio();
+  else if(naTela('negocios')&&_deal)await loadDeal(_deal.id,true);
+  else if(location.hash.startsWith('#lead-'))loadTimeline();
+  if(document.querySelector('.view.active .deal-notice'))dealNotice('Atividade criada.');
+  else _toast('Atividade criada.');
 }

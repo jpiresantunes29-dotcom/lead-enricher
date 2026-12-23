@@ -37,7 +37,8 @@ function shIsSystem(idx) { return idx >= _sh.columns.length; }
 async function loadSheet(opts = {}) {
   Object.assign(_sh, opts);
   const body = document.getElementById('sheet-body');
-  if (!_sh.loaded) body.innerHTML = '<div class="panel"><div class="muted-box">Carregando…</div></div>';
+  if (!body) return;
+  if (!_sh.loaded) body.innerHTML = shModes() + '<div class="panel"><div class="muted-box">Carregando…</div></div>';
   const params = new URLSearchParams({ page: _sh.page, per_page: _sh.perPage });
   if (_sh.batch) params.set('batch_id', _sh.batch.id);
   if (_sh.q) params.set('q', _sh.q);
@@ -45,7 +46,7 @@ async function loadSheet(opts = {}) {
   if (_sh.only) params.set('only', _sh.only);
   try {
     const resp = await authFetch('/api/sheet?' + params.toString());
-    if (!resp.ok) { body.innerHTML = '<div class="panel"><div class="muted-box">Não foi possível carregar. Tente de novo.</div></div>'; return; }
+    if (!resp.ok) { body.innerHTML = shError('Não foi possível carregar.'); return; }
     const data = await resp.json();
     _sh.loaded = true;
     _sh.batch = data.batch || (params.get('batch_id') === 'all' ? { id: 'all' } : null); _sh.batches = data.batches;
@@ -55,14 +56,15 @@ async function loadSheet(opts = {}) {
     _sh.selectedRows.clear();
     renderSheet();
   } catch (e) {
-    if (e.message !== 'not_authenticated') body.innerHTML = '<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';
+    if (e.message !== 'not_authenticated') body.innerHTML = shError('Sem conexão.');
   }
 }
 
 /* ══════ RENDER ══════ */
 function renderSheet() {
   const body = document.getElementById('sheet-body');
-  if (!_sh.batches.length && !_sh.rows.length) { body.innerHTML = shEmptyState(); return; }
+  if (!body) return;
+  if (!_sh.batches.length && !_sh.rows.length) { body.innerHTML = shModes() + shEmptyState(); return; }
 
   const cols = shCols();
   const pages = Math.max(1, Math.ceil(_sh.total / _sh.perPage));
@@ -96,7 +98,7 @@ function renderSheet() {
     </tr>`;
   }).join('');
 
-  body.innerHTML = `
+  body.innerHTML = `${shModes()}
     ${shToolbar()}
     <div class="sh-wrap" id="sh-wrap">
       <table class="sh-tbl">
@@ -120,6 +122,18 @@ function renderSheet() {
       </div>
     </div>`;
   shBindGrid();
+  // A análise continua quando a pessoa passa pela Lista e volta.
+  if (_sh.queue.running) {
+    document.getElementById('sh-progress').style.display = 'block';
+    document.getElementById('sh-enrich').disabled = true;
+  }
+}
+
+/* Lista | Planilha: as duas formas de ver as empresas (companies.js). */
+function shModes() { return typeof companyModes === 'function' ? companyModes('sheet') : ''; }
+
+function shError(msg) {
+  return `${shModes()}<div class="panel"><div class="muted-box" role="alert">${msg} <button type="button" class="empty-cta" onclick="loadSheet()">Tentar de novo</button></div></div>`;
 }
 
 function shCellHtml(value) {
@@ -360,7 +374,8 @@ document.addEventListener('keydown', e => {
     }
     return;
   }
-  if (!_sh.sel) return;
+  // Com o foco em um botão ou campo, a tecla é dele, não da célula marcada.
+  if (!_sh.sel || e.target.closest?.('input,select,textarea,button,a,dialog')) return;
   const keys = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
   if (keys[e.key]) { e.preventDefault(); shMove(...keys[e.key]); }
   else if (e.key === 'Enter') { e.preventDefault(); shEdit(_sh.sel.r, _sh.sel.c); }

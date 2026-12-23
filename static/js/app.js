@@ -128,12 +128,12 @@ async function tentarLoginDeNovo(botao){
 
 async function loadTodayFollowupsCount(){
   try{
-    const resp=await authFetch('/api/followups/today');
+    const resp=await authFetch('/api/my-work/count');
     if(resp.ok){
-      const fus=await resp.json();
+      const n=(await resp.json()).count;
       const badge=document.getElementById('nav-today-count');
       if(badge){
-        if(fus.length>0){badge.textContent=fus.length;badge.style.display='inline-block';}
+        if(n>0){badge.textContent=n;badge.style.display='inline-block';}
         else badge.style.display='none';
       }
     }
@@ -386,9 +386,15 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id)){document.getElementById(id).classList.remove('open');if(id==='auth-modal')Conta.fechou();}}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','inicio','relatorios','produtos','orcamentos','agendamento','captacao','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','inicio','empresas','relatorios','produtos','orcamentos','agendamento','captacao','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
+
+/* Endereços antigos continuam levando à tela que ficou com a função. */
+const ROTA_NOVA={simulador:'conversas',history:'empresas',pipeline:'empresas',agenda:'followups'};
+/* Telas sem item próprio acendem no menu o item de onde saem. */
+const ITEM_DO_MENU={search:'',lote:'',import:'',sheet:'empresas'};
 
 function nav(route){
+  route=ROTA_NOVA[route]??route;
   if(route&&!_profile){_pendingRoute=route;openAuthModal();return;}
   if(location.hash.slice(1)===route)applyRoute();   // re-clique recarrega a view
   else location.hash=route;
@@ -413,20 +419,20 @@ const VIEW_META={
     sub:'Vendas, atividades, equipe e orçamentos no período escolhido.',
   },
   agendamento:{
-    title:'Link de agendamento',
+    title:'Agendamento',
     sub:'O cliente escolhe um horário livre com você.',
   },
   captacao:{
-    title:'Captação',
-    sub:'Formulários do seu site e quem respondeu.',
+    title:'Leads',
+    sub:'Quem chegou pelos seus formulários e espera resposta.',
   },
   inicio:{
     title:'Início',
     sub:'O que pede sua atenção hoje.',
   },
   search:{
-    title:'Analisar empresa',
-    sub:'Digite o site e receba a ficha em segundos.',
+    title:'Buscar empresa',
+    sub:'Digite o site ou o CNPJ e receba a ficha em segundos.',
   },
   lote:{
     title:'Análise em lote',
@@ -437,7 +443,7 @@ const VIEW_META={
     sub:'Traga sua planilha; cada linha vira um lead.',
   },
   sheet:{
-    title:'Planilha',
+    title:'Empresas em planilha',
     sub:'Suas colunas e as que descobrimos, lado a lado.',
   },
   negocios:{
@@ -445,8 +451,8 @@ const VIEW_META={
     sub:'Suas vendas em andamento, por etapa.',
   },
   contatos:{
-    title:'Contatos',
-    sub:'As pessoas com quem você negocia.',
+    title:'Pessoas',
+    sub:'Quem você conhece em cada empresa.',
   },
   pipeline:{
     title:'Estágios da prospecção',
@@ -472,9 +478,13 @@ const VIEW_META={
     title:'Assistente',
     sub:'Pergunte sobre o pipeline. Use @ para citar um lead.',
   },
-  history:{
+  ficha:{
+    title:'Ficha da empresa',
+    sub:'Pessoas, negócios, atividades e tecnologia em um lugar só.',
+  },
+  empresas:{
     title:'Empresas',
-    sub:'Todas as empresas analisadas.',
+    sub:'Todas as empresas da sua equipe.',
   },
   settings:{
     title:'Configurações',
@@ -484,9 +494,11 @@ const VIEW_META={
 
 function showView(v){
   document.querySelectorAll('.view').forEach(s=>s.classList.toggle('active',s.id==='view-'+v));
-  const route=v==='search'?'':v;
+  const ficha=v==='search'&&location.hash.startsWith('#lead-');
+  document.getElementById('view-search').classList.toggle('ficha',ficha);
+  const route=ficha?'empresas':ITEM_DO_MENU[v]??v;
   document.querySelectorAll('[data-route]').forEach(b=>b.classList.toggle('active',b.dataset.route===route));
-  const meta=VIEW_META[v]||VIEW_META.search;
+  const meta=VIEW_META[ficha?'ficha':v]||VIEW_META.search;
   const t=document.getElementById('tb-title'),s=document.getElementById('tb-sub');
   if(t)t.textContent=meta.title;
   if(s)s.textContent=meta.sub;
@@ -499,9 +511,7 @@ function applyRoute(troca){
   // Um orçamento com alterações se salva antes de a tela trocar, ou segura a troca.
   if(troca?.oldURL&&typeof quoteLeave==='function'&&!quoteLeave(troca.oldURL))return;
   let h=location.hash.slice(1);
-  // O simulador virou a "conversa de teste" dentro de Conversas — link/aba
-  // salva do endereço antigo continua levando a algum lugar útil.
-  if(h==='simulador')h='conversas';
+  h=ROTA_NOVA[h]??h;
   if(h.startsWith('lead-')){
     const id=parseInt(h.slice(5),10);
     if(!_profile){_pendingRoute=h;showView('search');openAuthModal();return;}
@@ -551,14 +561,12 @@ function applyRoute(troca){
   else if(h==='agendamento')loadBooking(document.getElementById('agendamento-body'));
   else if(h==='captacao')loadLeadForms(document.getElementById('captacao-body'));
   else if(h==='dashboard')loadDashboard();
-  else if(h==='pipeline')loadPipeline();
   else if(h==='negocios'&&typeof loadDeals==='function')loadDeals();
   else if(h==='contatos'&&typeof loadContacts==='function')loadContacts();
-  else if(h==='agenda')loadAgenda();
   else if(h==='followups'&&typeof loadActivities==='function')loadActivities();
   else if(h==='conversas')loadConversas();
   else if(h==='chat')loadChat();
-  else if(h==='history')loadHistory();
+  else if(h==='empresas'&&typeof loadCompanyList==='function')loadCompanyList(document.getElementById('empresas-body'));
   else if(h==='settings')loadSettings();
 }
 window.addEventListener('hashchange',applyRoute);
@@ -831,6 +839,7 @@ async function retomarLote(batchId){
 }
 
 /* ══════ VIEW: DASHBOARD ══════ */
+const ESTAGIOS_DA_PROSPECCAO=['novo','contatado','reuniao_agendada'];
 const STAGE_LABELS={novo:'Novo',contatado:'Contatado',reuniao_agendada:'Reunião agendada',oportunidade:'Oportunidade',ganho:'Ganho',perdido:'Perdido'};
 const STAGE_ORDER=['novo','contatado','reuniao_agendada','oportunidade','ganho','perdido'];
 
@@ -863,10 +872,10 @@ async function loadDashboard(){
       <span class="kpi-val">${val}</span>
       <span class="kpi-lbl">${lbl}</span>
     </div>`;
-    const funilMax=Math.max(1,...STAGE_ORDER.map(s=>m.funil_por_estagio[s]||0));
-    const funil=STAGE_ORDER.map(s=>{
-      const v=m.funil_por_estagio[s]||0;
-      return `<div class="fn-row"><span class="fn-lbl">${STAGE_LABELS[s]}</span><div class="fn-track"><div class="fn-bar" style="width:${Math.max(2,(v/funilMax)*100)}%"></div></div><span class="fn-val">${v}</span></div>`;
+    const passos=[...ESTAGIOS_DA_PROSPECCAO.map(s=>[STAGE_LABELS[s],m.funil_por_estagio[s]||0]),['Com negócio',m.empresas_com_negocio||0]];
+    const funilMax=Math.max(1,...passos.map(p=>p[1]));
+    const funil=passos.map(([nome,v])=>{
+      return `<div class="fn-row"><span class="fn-lbl">${nome}</span><div class="fn-track"><div class="fn-bar" style="width:${Math.max(2,(v/funilMax)*100)}%"></div></div><span class="fn-val">${v}</span></div>`;
     }).join('');
 
     const dicas=[];
@@ -884,12 +893,12 @@ async function loadDashboard(){
         ${kpi(m.ligacoes_realizadas,'Ligações','Tentativas registradas na ficha do lead')}
         ${kpi(pct(m.taxa_contato),'Taxa de contato','Ligações em que você falou com alguém')}
         ${kpi(pct(m.taxa_reuniao),'Taxa de reunião','Ligações que terminaram em reunião marcada')}
-        ${kpi(pct(m.conversao_oportunidade),'Viraram oportunidade','Leads que chegaram a oportunidade ou ganho')}
+        ${kpi(pct(m.conversao_oportunidade),'Viraram negócio','Empresas do período que já têm negócio')}
         ${kpi(m.followups_pendentes+(m.followups_atrasados?` <small>(${m.followups_atrasados} ${m.followups_atrasados===1?'atrasada':'atrasadas'})</small>`:''),'Tarefas abertas','Tarefas em aberto na sua fila',m.followups_atrasados>0)}
       </div>
       <div class="dash-cols">
         <div class="panel panel-pad">
-          <div class="dash-sec-title">Funil por estágio</div>
+          <div class="dash-sec-title">Da prospecção ao negócio</div>
           <div class="funnel">${funil}</div>
         </div>
         <div class="panel panel-pad">
@@ -901,119 +910,6 @@ async function loadDashboard(){
       </div>`;
     loadDashTiers();
   }catch(e){if(e.message!=='not_authenticated')body.innerHTML='<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';}
-}
-
-/* ══════ VIEW: PIPELINE (KANBAN) ══════ */
-/* O que cada coluna significa — o vendedor não deveria ter que deduzir. */
-const STAGE_DESC={
-  novo:'Analisado, ainda sem contato',
-  contatado:'Já houve tentativa de contato',
-  reuniao_agendada:'Reunião marcada com data',
-  oportunidade:'Proposta ou negociação em andamento',
-  ganho:'Fechou negócio',
-  perdido:'Sem interesse ou fora do perfil',
-};
-
-async function loadPipeline(){
-  const body=document.getElementById('pipeline-body');
-  body.innerHTML='<div class="panel"><div class="muted-box">Carregando…</div></div>';
-  try{
-    const resp=await authFetch('/api/leads?per_page=100');
-    const leads=await resp.json();
-    if(!resp.ok){body.innerHTML='<div class="panel"><div class="muted-box">Não foi possível carregar. Tente de novo.</div></div>';return;}
-    if(!leads.length){
-      body.innerHTML=`<div class="panel"><div class="muted-box">
-        Nenhum lead no pipeline ainda.<br/>
-        Toda empresa analisada entra automaticamente na coluna "Novo".
-        <a class="empty-cta" href="#" onclick="nav('');focusSearch();return false">Analisar um domínio</a>
-      </div></div>`;
-      return;
-    }
-    const byStage={};STAGE_ORDER.forEach(s=>byStage[s]=[]);
-    leads.forEach(l=>{(byStage[l.stage||'novo']||byStage.novo).push(l)});
-    body.innerHTML=`<div class="kanban-wrap"><div class="kanban">${STAGE_ORDER.map(stage=>{
-      const i=STAGE_ORDER.indexOf(stage);
-      const cards=byStage[stage].map(l=>{
-        const nome=esc(l.company_name||l.domain||'—');
-        const left=i>0
-          ? `<button class="kb-move" title="Mover para ${STAGE_LABELS[STAGE_ORDER[i-1]]}" onclick="moveLead(${l.id},'${STAGE_ORDER[i-1]}')">◀ Voltar</button>`
-          : '<span class="kb-move ghost">◀ Voltar</span>';
-        const right=i<STAGE_ORDER.length-1
-          ? `<button class="kb-move" title="Mover para ${STAGE_LABELS[STAGE_ORDER[i+1]]}" onclick="moveLead(${l.id},'${STAGE_ORDER[i+1]}')">Avançar ▶</button>`
-          : '<span class="kb-move ghost">Avançar ▶</span>';
-        // Uma linha por dado que existir, cada uma com seu ícone — como no CRM de referência.
-        const linhas=[
-          l.domain&&[KB_IC.site,esc(l.domain)],
-          l.sector&&[KB_IC.setor,esc(l.sector)],
-          _empTxt(l)&&[KB_IC.porte,`${esc(_empTxt(l))} funcionários`],
-          l.created_at&&[KB_IC.data,`Analisado em ${new Date(l.created_at).toLocaleDateString('pt-BR')}`],
-        ].filter(Boolean).map(([ic,txt])=>`<div class="kb-line">${ic}<span>${txt}</span></div>`).join('');
-        const busca=esc(`${l.company_name||''} ${l.domain||''} ${l.sector||''}`.toLowerCase());
-        return `<div class="kb-card" draggable="true" data-lead-id="${l.id}" data-busca="${busca}" ondragstart="dragStart(event)" title="Arraste para outra coluna para mudar o estágio">
-          <div class="kb-card-top">${logoHtml(l.domain,l.company_name,'sm')}<button class="kb-name" onclick="loadLeadIntoView(${l.id})" title="Abrir a ficha de ${nome}">${nome}</button>${tierBadgeHtml(l)}</div>
-          <div class="kb-lines">${linhas}</div>
-          <div class="kb-card-actions">${left}${right}</div>
-        </div>`;
-      }).join('')||'<div class="kb-empty">Nenhum lead aqui</div>';
-      // Lead novo nasce de uma análise: o "+" da primeira coluna leva para a busca.
-      const novo=stage==='novo'
-        ? `<button class="kb-add" onclick="nav('');focusSearch()" title="Analisar um domínio; a empresa entra nesta coluna">+ Analisar empresa</button>`
-        : '';
-      return `<div class="kb-col" data-stage="${stage}" ondrop="dragDropCol(event)" ondragover="dragOverCol(event)" ondragleave="dragLeaveCol(event)">
-        <div class="kb-col-hdr" title="${esc(STAGE_DESC[stage]||'')}">
-          <div class="kb-col-name"><span class="kb-dot" aria-hidden="true"></span>${STAGE_LABELS[stage]} <span class="kb-count">${byStage[stage].length}</span></div>
-          <div class="kb-col-desc">${STAGE_DESC[stage]||''}</div>
-        </div><div class="kb-cards">${cards}</div>${novo}</div>`;
-    }).join('')}</div></div>`;
-    document.querySelectorAll('.kb-card').forEach(c=>{
-      c.addEventListener('dragend',()=>{c.classList.remove('dragging');document.querySelectorAll('.kb-col.drag-over').forEach(k=>k.classList.remove('drag-over'));});
-    });
-    filterPipeline(_plBusca);
-  }catch(e){if(e.message!=='not_authenticated')body.innerHTML='<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';}
-}
-
-const KB_IC={
-  site:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></svg>',
-  setor:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>',
-  porte:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14a6.5 6.5 0 0 1 3.5 6"/></svg>',
-  data:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
-};
-
-/* Busca do pipeline: só esconde cartões na tela, sem nova chamada à API.
-   Fica guardada para sobreviver ao recarregamento depois de mover um lead. */
-let _plBusca='';
-function filterPipeline(q){
-  _plBusca=(q||'').trim().toLowerCase();
-  document.querySelectorAll('.kb-col').forEach(col=>{
-    let visiveis=0;
-    col.querySelectorAll('.kb-card').forEach(c=>{
-      const ok=!_plBusca||c.dataset.busca.includes(_plBusca);
-      c.hidden=!ok;if(ok)visiveis++;
-    });
-    const n=col.querySelector('.kb-count');
-    const total=col.querySelectorAll('.kb-card').length;
-    if(n)n.textContent=_plBusca?`${visiveis}/${total}`:total;
-  });
-}
-
-let draggedCard=null;
-function dragStart(e){draggedCard=e.target.closest('.kb-card');draggedCard?.classList.add('dragging');}
-function dragOverCol(e){e.preventDefault();e.currentTarget.classList.add('drag-over');}
-function dragLeaveCol(e){if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('drag-over');}
-function dragDropCol(e){
-  e.preventDefault();
-  const col=e.currentTarget;col.classList.remove('drag-over');
-  if(!draggedCard)return;
-  const leadId=parseInt(draggedCard.dataset.leadId,10);
-  draggedCard=null;
-  moveLead(leadId,col.dataset.stage);
-}
-
-async function moveLead(id,stage){
-  try{
-    await authFetch(`/api/leads/${id}/stage`,{method:'PATCH',body:JSON.stringify({stage})});
-    loadPipeline();
-  }catch(_){}
 }
 
 /* ══════ INTEGRAÇÕES (IA + CRM) ══════ */
@@ -1135,6 +1031,7 @@ const OUT_LABELS={no_answer:'não atendeu',busy:'ocupado',voicemail:'caixa posta
 
 async function loadTimeline(){
   if(!currentLeadId)return;
+  if(typeof companyData==='function')return companyData();
   const box=document.getElementById('timeline-box');
   if(!box)return;
   try{
@@ -1218,8 +1115,6 @@ function blockNoteHtml(data){
 function renderResult(data,novo){
   currentLeadId=data.id;
   currentLeadData=data;
-  setTimeout(loadTimeline,300);
-  setTimeout(loadPopularContacts,500);
   // Com uma ficha na tela, o formulário encolhe e o painel de apoio sai
   document.getElementById('view-search')?.classList.add('has-result');
   const recent=document.getElementById('recent-block');
@@ -1237,7 +1132,6 @@ function renderResult(data,novo){
     pin:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>`,
     phone:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`,
     tag:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`,
-    stage:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>`,
   };
   const cb=(conf)=>{if(!conf||conf==='none')return'';const m={verified:['OK','verified'],probable:['~','probable'],unverified:['?','unverified'],high:['OK','verified'],medium:['~','probable'],low:['?','unverified']};const[l,c]=m[conf]||[conf,'probable'];return ` <span class="conf-badge ${c}">${l}</span>`;};
   let emp='';
@@ -1246,10 +1140,7 @@ function renderResult(data,novo){
   const ws=data.website?data.website.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,''):'';
   const li=data.linkedin_url?data.linkedin_url.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,''):'';
   let d=0;
-  const stage=data.stage||'novo';
   const cards=[
-    // Estágio primeiro, como no detalhe do CRM de referência; muda pelo Pipeline.
-    `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl">${IC.stage}Estágio</span><span class="data-val"><span class="stage-chip" data-stage="${esc(stage)}">${esc(STAGE_LABELS[stage]||stage)}</span></span></div>`,
     cell('Site',esc(_linkedinHref(data.website)),{ic:IC.globe,isLink:true,disp:ws,delay:d+=50}),
     `<div class="data-cell" style="animation-delay:${d+=50}ms"><span class="data-lbl">${IC.li}LinkedIn</span>${data.linkedin_url?`<a class="data-val link" href="${esc(_linkedinHref(data.linkedin_url))}" target="_blank" rel="noopener">${esc(li)}</a>${cb(data.linkedin_confidence)}`:`<a class="data-val link" href="https://www.google.com/search?q=${encodeURIComponent('site:linkedin.com/company "'+(data.company_name||data.domain||'')+'"')}" target="_blank" rel="noopener">Procurar no Google →</a>`}</div>`,
     cell('Funcionários',emp,{ic:IC.users,delay:d+=50}),
@@ -1258,17 +1149,24 @@ function renderResult(data,novo){
   ];
   cards.push(phoneCellHtml(d+=50));
   const dns=renderInfra(data);
+  // As abas (company-page.js) escondem e mostram as <section class="cp-painel">.
   root.innerHTML=`<div class="result-card">
-    <div class="result-hdr">
-      <div class="result-co">
-        <div class="result-fav">${fav?`<img src="${fav}" onload="logoCarregou(this)" onerror="this.style.display='none'" alt=""/>`:''}${init}</div>
-        <div class="result-co-txt"><div class="result-name">${esc(data.company_name||data.domain||'Empresa')}</div><div class="result-domain">${esc(data.domain||'')}</div></div>
+    <div class="cp-topo" id="cp-topo">
+      <div class="result-hdr">
+        <div class="result-co">
+          <div class="result-fav">${fav?`<img src="${fav}" onload="logoCarregou(this)" onerror="this.style.display='none'" alt=""/>`:''}${init}</div>
+          <div class="result-co-txt"><div class="result-name">${esc(data.company_name||data.domain||'Empresa')}</div>
+            <div class="result-domain">${esc(data.domain||'')} <span id="cp-dono"></span></div></div>
+        </div>
+        <div class="result-hdr-right"><span id="result-stage"></span><span id="result-tier-badge"></span><span class="status-pill ${sc}" title="Dados coletados do site">${sl}</span></div>
+        <div class="cp-acoes" id="cp-acoes"><button type="button" class="btn-primary" data-deal-lead="${esc(data.company_name||data.domain||'')}" onclick="dealFromLead()">Criar negócio</button></div>
       </div>
-      <div class="result-hdr-right"><span id="result-tier-badge"></span><span class="status-pill ${sc}">${sl}</span></div>
-      <div class="result-tier-reason" id="result-tier-reason" style="display:none"></div>
+      <div id="call-feedback" class="call-feedback call-feedback-out" role="status"></div>
+      <div id="cp-abas"></div>
     </div>
-    <div class="crm-slot" id="crm-slot"></div>
+    <section class="cp-painel" data-aba="resumo">
     <div class="crm-slot" id="quem-decide"></div>
+    <div class="crm-slot" id="crm-slot"></div>
     <section class="about" aria-labelledby="about-title">
       <h4 id="about-title">${IC_SPARK} Sobre a empresa</h4>
       <div class="about-body" id="ai-box" tabindex="-1" aria-live="polite"></div>
@@ -1281,7 +1179,13 @@ function renderResult(data,novo){
     ${blockNoteHtml(data)}
     <div class="result-grid">${cards.join('')}</div>
     <div class="cnpj-slot" id="cnpj-slot"></div>
-    ${dns}
+    </section>
+    <section class="cp-painel" data-aba="tecnologia">
+      ${dns||'<div class="muted-box">Esta empresa está sem site no cadastro. Sem ele não há domínio para analisar.</div>'}
+      <div class="dec-section"><div class="dec-title">Por que este tier</div>
+        <div class="result-tier-reason" id="result-tier-reason" style="display:none"></div></div>
+    </section>
+    <section class="cp-painel" data-aba="pessoas">
     <div class="dec-section mc-section">
       <div class="mc-head">
         <div>
@@ -1301,8 +1205,13 @@ function renderResult(data,novo){
         </div>
       </div>
     </div>
+    <div id="cp-contatos"></div>
+    </section>
+    <section class="cp-painel" data-aba="negocios"><div id="cp-negocios"></div></section>
+    <section class="cp-painel" data-aba="atividades">
+    <div id="cp-tarefas"></div>
     <!-- Registro avulso (anterior à cadência): fica recolhido. O caminho
-         principal é o painel "Próximo passo", no topo da ficha. -->
+         principal é o painel "Próximo passo", na aba Resumo. -->
     <details class="call-legacy" id="call-legacy">
     <summary>Registrar ligação fora da cadência</summary>
     <div class="call-section">
@@ -1320,14 +1229,13 @@ function renderResult(data,novo){
       </div>
     </div>
     </details>
-    <div id="call-feedback" class="call-feedback call-feedback-out"></div>
-    <button type="button" class="btn-outline deal-from-lead" data-deal-lead="${esc(data.company_name||data.domain||'')}" onclick="dealFromLead()">Criar negócio</button>
     <section class="note-box" aria-label="Notas">
       <div class="note-head"><h4>Notas</h4><button type="button" class="note-add" id="note-add" onclick="addLeadNote()">+ Adicionar nota</button></div>
       <textarea id="note-text" class="note-text" rows="3" placeholder="Escreva uma nota sobre esta empresa…" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter')addLeadNote()"></textarea>
       <div class="note-fb" id="note-fb" aria-live="polite"></div>
     </section>
     <div id="timeline-box" style="display:none"></div>
+    </section>
   </div>`;
   renderLeadActions(data);
   // Tier e próximo passo: a primeira coisa que o vendedor precisa entender.
@@ -1345,8 +1253,9 @@ function renderResult(data,novo){
   _encaixe('cnpj-slot','cnpjCard',{leadId:data.id,cnpj:data.cnpj||null,companyName:data.company_name||''});
   loadCadencia();
   loadManualContacts();
-  // Os contatos chegam sozinhos (loadPopularContacts): nao ha mais campo de
-  // cargo na ficha, entao nao ha listener de teclado para prender aqui.
+  // Sem o arquivo das abas a ficha aparece inteira, uma parte embaixo da outra.
+  if(typeof companyPage==='function')companyPage(data,novo);
+  else{setTimeout(loadTimeline,300);setTimeout(loadPopularContacts,500);}
   const wrap=root.closest('.results-wrap');
   if(wrap){
     const top=wrap.getBoundingClientRect().top+window.scrollY-100;
@@ -2179,19 +2088,12 @@ function fichaHtml(c,det){
     ${agendamentosHtml(det.agendamentos)}`;
 }
 
-/* "X de 5" só entre as etapas ativas do funil (routers/leads.py::PIPELINE_STAGES,
-   reaproveitando STAGE_ORDER/STAGE_LABELS do dashboard) — "perdido" é um selo
-   à parte, não uma posição na barra: recuar não é "estar mais perto do fim". */
+/* Situação da empresa na prospecção; a venda aparece em Negócios. */
 function funilHtml(stage){
   if(!stage)return '';
-  if(stage==='perdido'){
-    return `<div class="cv-ficha-sec"><div class="cv-ficha-sec-tit">Etapa do funil</div>
-      <span class="cv-selo pausada">Perdido</span></div>`;
-  }
-  const ativas=STAGE_ORDER.filter(s=>s!=='perdido');
-  const i=ativas.indexOf(stage);
+  const i=ESTAGIOS_DA_PROSPECCAO.indexOf(stage);
   return `<div class="cv-ficha-sec">
-    <div class="cv-ficha-sec-tit">Etapa do funil${i>=0?` · ${i+1} de ${ativas.length}`:''}</div>
+    <div class="cv-ficha-sec-tit">Prospecção${i>=0?` · ${i+1} de ${ESTAGIOS_DA_PROSPECCAO.length}`:''}</div>
     <div class="cv-funil-nome">${esc(STAGE_LABELS[stage]||stage)}</div>
   </div>`;
 }
@@ -3598,28 +3500,7 @@ function renderDnsFull(r){
     </div>`;
 }
 
-/* ══════ VIEW: HISTÓRICO ══════ */
-let _histLeads=[];
-
-async function loadHistory(){
-  const body=document.getElementById('history-body');
-  body.innerHTML='<div class="muted-box">Carregando…</div>';
-  document.getElementById('history-filter').value='';
-  try{
-    const resp=await authFetch('/api/leads?per_page=100');
-    if(!resp.ok){body.innerHTML='<div class="muted-box">Não foi possível carregar. Tente de novo.</div>';return;}
-    _histLeads=await resp.json();
-    renderHistory('');
-  }catch(e){if(e.message!=='not_authenticated')body.innerHTML='<div class="muted-box">Sem conexão. Tente de novo.</div>';}
-}
-
-function filterHistory(q){renderHistory(q);}
-
-/* Ordenação da tabela de histórico */
-let _histSort={key:'created_at',dir:-1};
-
-/* Porte para exibir: `employee_count` chega como objeto ({exact, band, raw})
-   ou, em leads antigos, como texto/número solto. Vazio quando não há nada. */
+/* ══════ RESUMO RÁPIDO (popup) ══════ */
 function _empTxt(l){
   const e=l&&l.employee_count;
   if(e==null||e==='')return '';
@@ -3627,105 +3508,6 @@ function _empTxt(l){
   return e.exact?e.exact.toLocaleString('pt-BR'):(e.band||e.raw||'');
 }
 
-function _histEmpMin(l){
-  const e=l.employee_count;
-  if(!e||typeof e!=='object')return -1;
-  return e.exact||e.min||-1;
-}
-function _histSortVal(l,key){
-  switch(key){
-    case 'company':return (l.company_name||l.domain||'').toLowerCase();
-    case 'domain':return (l.domain||'').toLowerCase();
-    case 'stage':return STAGE_ORDER.indexOf(l.stage||'novo');
-    case 'employees':return _histEmpMin(l);
-    // Ainda não classificado vai para depois do T4 na ordem crescente.
-    case 'tier':return l.tier==null?9:l.tier;
-    default:return l.created_at||'';
-  }
-}
-function sortHistory(key){
-  if(_histSort.key===key)_histSort.dir*=-1;
-  else _histSort={key,dir:(key==='created_at'||key==='employees')?-1:1};   // tier: T1 primeiro
-  renderHistory(document.getElementById('history-filter').value);
-}
-
-function renderHistory(q){
-  const body=document.getElementById('history-body');
-  const count=document.getElementById('history-count');
-  const norm=(q||'').trim().toLowerCase();
-  const tf=document.getElementById('history-tier-filter');
-  if(tf)tf.innerHTML=histTierChipsHtml();
-  const leads=_histLeads.filter(l=>{
-    if(norm&&!((l.company_name||'').toLowerCase().includes(norm)||(l.domain||'').toLowerCase().includes(norm)))return false;
-    return _histTierPassa(l);
-  }).sort((a,b)=>{
-    const va=_histSortVal(a,_histSort.key),vb=_histSortVal(b,_histSort.key);
-    return (va<vb?-1:va>vb?1:0)*_histSort.dir;
-  });
-  count.textContent=_histLeads.length
-    ? `${leads.length} de ${_histLeads.length}`
-    : '';
-  if(!_histLeads.length){
-    body.innerHTML=`<div class="muted-box">Nenhuma empresa analisada ainda.<a class="empty-cta" href="#" onclick="nav('');focusSearch();return false">Analisar empresa</a></div>`;
-    return;
-  }
-  if(!leads.length){
-    const temFiltroTier=_histTier!=='all'||_histNaoExec;
-    body.innerHTML=`<div class="muted-box">Nada com esse filtro.${temFiltroTier?'<a class="empty-cta" href="#" onclick="limparFiltroTier();return false">Limpar filtro</a>':''}</div>`;
-    return;
-  }
-
-  const th=(label,key)=>{
-    if(!key)return `<th>${label}</th>`;
-    const on=_histSort.key===key;
-    const arrow=on?(_histSort.dir>0?' ↑':' ↓'):'';
-    return `<th><button class="th-sort${on?' on':''}" onclick="sortHistory('${key}')">${label}${arrow}</button></th>`;
-  };
-  const rows=leads.map(l=>{
-    const date=new Date(l.created_at).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'});
-    const emp=_empTxt(l)||'—';
-    return `<tr id="row-${l.id}">
-      <td class="td-co"><span class="td-co-in">${logoHtml(l.domain,l.company_name,'sm')}<button class="td-name" onclick="openLeadSummary(${l.id})">${esc(l.company_name||l.domain||'—')}</button></span></td>
-      <td class="td-tier">${tierBadgeHtml(l,{leadId:l.id})||'<span class="muted">—</span>'}</td>
-      <td class="td-mono">${esc(l.domain||'—')}</td>
-      <td><span class="stage-chip" data-stage="${esc(l.stage||'novo')}">${STAGE_LABELS[l.stage||'novo']||esc(l.stage||'')}</span></td>
-      <td class="td-mono">${esc(String(emp))}</td>
-      <td class="td-mono td-date">${date}</td>
-      <td class="td-actions">
-        <button class="hist-btn primary" onclick="openLeadSummary(${l.id})">Ver</button>
-        <button class="hist-btn danger" onclick="deleteLead(${l.id})" title="Remover">✕</button>
-      </td>
-    </tr>`;
-  }).join('');
-  body.innerHTML=`<div class="tbl-scroll"><table class="lead-tbl">
-    <thead><tr>
-      ${th('Empresa','company')}${th('Tier','tier')}${th('Domínio','domain')}${th('Estágio','stage')}${th('Pessoas associadas','employees')}${th('Data','created_at')}${th('Ações',null)}
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table></div>`;
-}
-
-async function deleteLead(leadId){
-  if(!confirm('Remover este lead do histórico?'))return;
-  try{
-    const resp=await authFetch(`/api/leads/${leadId}`,{method:'DELETE'});
-    if(resp.ok||resp.status===204){
-      _histLeads=_histLeads.filter(l=>l.id!==leadId);
-      renderHistory(document.getElementById('history-filter').value);
-    }else alert(_detailMsg(await _jsonOrNull(resp),'Não foi possível excluir. Tente de novo.'));
-  }catch(e){
-    if(e.message!=='not_authenticated')alert('Sem conexão. Tente de novo.');
-  }
-}
-
-/* ══════ RESUMO RÁPIDO (popup) ══════ */
-function openLeadSummary(leadId){
-  const lead=_histLeads.find(l=>l.id===leadId);
-  if(!lead)return;
-  document.getElementById('lead-summary-body').innerHTML=renderLeadSummary(lead);
-  document.getElementById('lead-summary-modal').classList.add('open');
-  if(lead.ai_summary)_resumoNoPopup(lead);
-}
 /* Só mostra resumo já guardado, na versão limpa do servidor; não gera nenhum. */
 async function _resumoNoPopup(lead){
   let txt='';
@@ -3777,51 +3559,6 @@ function renderLeadSummary(l){
     <div class="ls-footer">
       <button class="la-btn" onclick="closeLeadSummary();loadLeadIntoView(${l.id})">Abrir ficha →</button>
     </div>`;
-}
-
-/* ══════ EXPORTAÇÃO EM MASSA ══════ */
-function openExportModal(){
-  document.getElementById('export-modal').classList.add('open');
-  setExportPreset('30days');
-}
-function closeExportModal(){document.getElementById('export-modal').classList.remove('open');}
-
-function setExportPreset(preset){
-  document.querySelectorAll('.export-opt').forEach(b=>b.classList.toggle('active',b.dataset.preset===preset));
-  document.getElementById('export-custom-range').style.display=preset==='custom'?'flex':'none';
-  document.getElementById('export-modal').dataset.preset=preset;
-}
-
-async function runExport(fmt){
-  const preset=document.getElementById('export-modal').dataset.preset||'30days';
-  const params=new URLSearchParams({format:fmt,preset});
-  if(preset==='custom'){
-    const start=document.getElementById('export-date-start').value;
-    const end=document.getElementById('export-date-end').value;
-    if(!start||!end){alert('Escolha as duas datas.');return;}
-    params.set('date_start',start);params.set('date_end',end);
-  }
-  const token=await getToken();if(!token)return;
-  const btn=document.getElementById(`export-btn-${fmt}`);
-  const label=btn.textContent;btn.disabled=true;btn.textContent='Gerando…';
-  try{
-    const resp=await fetch(`/api/export?${params.toString()}`,{headers:{Authorization:`Bearer ${token}`}});
-    if(!resp.ok){
-      const j=await resp.json().catch(()=>({}));
-      alert(j.detail||'Nenhum lead nesse período.');
-      return;
-    }
-    const blob=await resp.blob();
-    const url=URL.createObjectURL(blob);
-    const cd=resp.headers.get('content-disposition')||'';
-    const match=cd.match(/filename="([^"]+)"/);
-    const a=document.createElement('a');
-    a.href=url;a.download=match?match[1]:`leads.${fmt==='xlsx'?'xlsx':'csv'}`;
-    document.body.appendChild(a);a.click();
-    setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},1000);
-    closeExportModal();
-  }catch(e){alert('Sem conexão. Tente de novo.');}
-  finally{btn.disabled=false;btn.textContent=label;}
 }
 
 /* ══════ VIEW: CONFIGURAÇÕES ══════ */
@@ -4667,21 +4404,6 @@ async function downloadImportTemplate(fmt){
   setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},1000);
 }
 
-/* Enriquecimento avulso de um lead importado (botão do histórico) */
-async function enrichImportedLead(leadId,btn){
-  if(btn){btn.disabled=true;btn.textContent='…';}
-  try{
-    const resp=await authFetch(`/api/leads/${leadId}/enrich`,{method:'POST'});
-    const json=await resp.json().catch(()=>({}));
-    if(!resp.ok){alert(json.detail||'Não foi possível analisar.');return;}
-    loadHistory();
-  }catch(e){
-    if(e.message!=='not_authenticated')alert('Sem conexão. Tente de novo.');
-  }finally{
-    if(btn){btn.disabled=false;btn.textContent='Analisar';}
-  }
-}
-
 /* ════════════════════════════════════════════════════════════════
    FLUXO COMERCIAL (docs/FLUXO_COMERCIAL_API.md)
    Tier, próximo passo da cadência, contatos cadastrados à mão, agenda do
@@ -4709,7 +4431,6 @@ function _detailMsg(json,fallback){
 async function _jsonOrNull(resp){try{return await resp.json();}catch(_){return null;}}
 function _pad2(n){return String(n).padStart(2,'0');}
 function _isoDia(d){return `${d.getFullYear()}-${_pad2(d.getMonth()+1)}-${_pad2(d.getDate())}`;}
-function _hojeIso(){return _isoDia(new Date());}
 function _proxDiaUtil(){
   const d=new Date();d.setDate(d.getDate()+1);
   while(d.getDay()===0||d.getDay()===6)d.setDate(d.getDate()+1);
@@ -4751,12 +4472,6 @@ function _waHref(phone){
   if(!d)return '';
   if(d.length===10||d.length===11)d='55'+d;
   return 'https://wa.me/'+d;
-}
-function _kpi(val,lbl,desc,warn){
-  return `<div class="kpi${warn?' warn':''}" title="${esc(desc)}">
-    <span class="kpi-val">${val}</span>
-    <span class="kpi-lbl">${lbl}</span>
-  </div>`;
 }
 function _setBusy(root,busy){
   if(!root)return;
@@ -4809,23 +4524,36 @@ function tierBadgeHtml(lead,opts={}){
   return `<span class="${cls}" title="${esc(titulo)}">${esc(txt)}${extra}</span>`;
 }
 
-/* Cabeçalho da ficha: badge + a frase pronta do motivo, logo abaixo do nome. */
+/* Cabeçalho da ficha: situação, badge do tier e, na aba Tecnologia, o motivo. */
+async function mudarSituacao(id,campo){
+  campo.disabled=true;
+  try{
+    const resp=await authFetch(`/api/leads/${id}/stage`,{method:'PATCH',body:JSON.stringify({stage:campo.value})});
+    const json=await _jsonOrNull(resp);
+    if(resp.ok){applyLeadUpdate(json);_toast('Situação atualizada.');return;}
+    _toast(_detailMsg(json,'Não foi possível mudar a situação.'));
+  }catch(e){if(e.message!=='not_authenticated')_toast('Sem conexão. Tente de novo.');}
+  if(currentLeadData?.id===id)renderTierHeader(currentLeadData);
+}
 function renderTierHeader(data){
+  const cliente=data.relationship==='CUSTOMER'?'<span class="tier-flag">Já é cliente</span>':'';
+  const s=document.getElementById('result-stage'),stage=data.stage||'novo';
+  const opcoes=ESTAGIOS_DA_PROSPECCAO.includes(stage)?ESTAGIOS_DA_PROSPECCAO:[stage,...ESTAGIOS_DA_PROSPECCAO];
+  if(s)s.innerHTML=`<select class="stage-sel" aria-label="Situação na prospecção" onchange="mudarSituacao(${Number(data.id)},this)">${opcoes.map(o=>`<option value="${esc(o)}"${o===stage?' selected':''}>${esc(STAGE_LABELS[o]||o)}</option>`).join('')}</select>`;
   const b=document.getElementById('result-tier-badge');
-  if(b)b.innerHTML=tierBadgeHtml(data,{leadId:data.id,long:true,why:true});
+  if(b)b.innerHTML=cliente+tierBadgeHtml(data,{leadId:data.id,long:true,why:true});
   const r=document.getElementById('result-tier-reason');
   if(!r)return;
   if(data.tier===undefined){r.style.display='none';r.innerHTML='';return;}
   const semTier=data.tier===null;
   const sup=!semTier&&_tierSuposto(data)&&data.tier_manual==null;
   const motivo=data.tier_reason||(semTier?'Ainda sem tier.':'');
-  const cliente=data.relationship==='CUSTOMER'?'<span class="tier-flag">Já é cliente</span>':'';
   let acao='';
   if(sup)acao=` <button type="button" class="btn-link" onclick="openTierModal(${Number(data.id)},'emp')">Confirmar porte</button>`;
   else if(semTier)acao=` <button type="button" class="btn-link" onclick="openTierModal(${Number(data.id)})">Classificar agora</button>`;
   r.className='result-tier-reason'+(sup||semTier?' rev':'');
-  r.innerHTML=`${cliente}${sup?'<span class="tier-flag sup">Porte suposto</span>':''}<span>${esc(motivo)}</span>${acao}`;
-  r.style.display=(motivo||cliente||acao)?'':'none';
+  r.innerHTML=`${sup?'<span class="tier-flag sup">Porte suposto</span>':''}<span>${esc(motivo)}</span>${acao}`;
+  r.style.display=(motivo||acao)?'':'none';
 }
 
 let _tierLead=null;
@@ -5005,16 +4733,13 @@ function toggleCliente(cb){
 
 /* Um LeadOut novo chegou (tier, cadência ou relacionamento mudou): atualiza
    tudo o que mostra este lead, sem recarregar a ficha inteira. */
-const _LEAD_LIST_FIELDS=['tier','tier_auto','tier_manual','tier_reason','relationship','cadence','cadence_attempt','first_contact_at','stage','employee_count'];
 function applyLeadUpdate(lead){
   if(!lead||lead.id==null)return;
   if(currentLeadData&&currentLeadData.id===lead.id){
     currentLeadData={...currentLeadData,...lead};
     renderTierHeader(currentLeadData);
   }
-  const i=_histLeads.findIndex(x=>x.id===lead.id);
-  if(i>=0)_LEAD_LIST_FIELDS.forEach(k=>{if(lead[k]!==undefined)_histLeads[i][k]=lead[k];});
-  if(location.hash==='#history')renderHistory(document.getElementById('history-filter')?.value||'');
+  if(typeof companyChanged==='function')companyChanged();
   const modal=document.getElementById('tier-modal');
   if(_tierLead&&_tierLead.id===lead.id){
     _tierLead={..._tierLead,...lead};
@@ -5022,37 +4747,7 @@ function applyLeadUpdate(lead){
   }
 }
 
-/* ── Histórico: filtro por tier ── */
-let _histTier='all';      // 'all' | 1..4 | 'rev'
-let _histNaoExec=false;   // só leads que ainda não entraram na cadência
-
-function _histTierPassa(l){
-  if(_histTier==='rev'){if(!_tierSuposto(l))return false;}
-  else if(_histTier!=='all'&&l.tier!==_histTier)return false;
-  if(_histNaoExec&&l.cadence!=null)return false;
-  return true;
-}
-function histTierChipsHtml(){
-  if(!_histLeads.some(l=>l.tier!==undefined))return '';
-  const opts=[['all','Todos'],[1,'T1'],[2,'T2'],[3,'T3'],[4,'T4'],['rev','Revisar']];
-  const conta=v=>v==='all'?_histLeads.length:(v==='rev'?_histLeads.filter(_tierSuposto).length:_histLeads.filter(l=>l.tier===v).length);
-  const chips=opts.map(([v,lbl])=>{
-    const on=_histTier===v;
-    const arg=typeof v==='number'?v:`'${v}'`;
-    const dot=typeof v==='number'?`<span class="tier-dot t${v}" aria-hidden="true"></span>`:(v==='rev'?'<span class="tier-dot rev" aria-hidden="true"></span>':'');
-    return `<button type="button" class="tf-chip${on?' on':''}" aria-pressed="${on}" onclick="setHistTier(${arg})">${dot}${lbl}<span class="tf-n">${conta(v)}</span></button>`;
-  }).join('');
-  const naoExec=_histLeads.filter(l=>l.cadence==null).length;
-  return `<span class="tf-lbl">Tier</span>${chips}
-    <label class="tf-toggle" title="Leads que ainda não receberam nenhuma tentativa">
-      <input type="checkbox" ${_histNaoExec?'checked':''} onchange="setHistNaoExec(this.checked)"/>
-      Só sem contato <span class="tf-n">${naoExec}</span>
-    </label>`;
-}
-function setHistTier(v){_histTier=v;renderHistory(document.getElementById('history-filter')?.value||'');}
-function setHistNaoExec(on){_histNaoExec=!!on;renderHistory(document.getElementById('history-filter')?.value||'');}
-function limparFiltroTier(){_histTier='all';_histNaoExec=false;renderHistory(document.getElementById('history-filter')?.value||'');}
-function goHistoryTier(t){_histTier=t;_histNaoExec=false;nav('history');}
+function goHistoryTier(t){openCompanies({tier:t==='rev'?'review':String(t)});}
 
 /* ── Classificar fichas antigas (POST /api/tiers/reclassificar) ──
    Leads analisados antes da régua existir ficam com tier null até isto rodar.
@@ -5079,7 +4774,6 @@ async function reclassificarTodos(btn){
     _toast((json&&json.message)||`${Number(json&&json.reclassificados||0)} classificados.`);
     if(document.getElementById('dash-tiers'))loadDashTiers();
     if(document.getElementById('agl'))_agCarregarDisponiveis();
-    if(_histLeads.length)loadHistory();
   }catch(e){
     if(btn){btn.disabled=false;btn.textContent=rotulo;}
     if(e.message!=='not_authenticated')_toast('Sem conexão. Tente de novo.');
@@ -5112,7 +4806,7 @@ function dashTiersHtml(r){
         <div class="dash-sec-title">Leads por tier</div>
         <div class="dash-sec-sub">${naoExecTotal?`<b>${naoExecTotal}</b> de T1 a T3 sem contato.`:'T1 a T3 já em cadência.'}</div>
       </div>
-      <button type="button" class="set-btn ${Number(pt.sem_tier||0)>0?'ghost':'primary'}" onclick="nav('agenda')">Agendar 1º contato</button>
+      <button type="button" class="set-btn ${Number(pt.sem_tier||0)>0?'ghost':'primary'}" onclick="openActivitiesTab('trabalho')">Agendar 1º contato</button>
     </div>
     <div class="tier-kpis">
       ${[1,2,3,4].map(tile).join('')}
@@ -5159,7 +4853,7 @@ function _cadIndisponivel(status){
     <div class="np-empty">${status===404
       ?'Cadência indisponível neste servidor.'
       :'Não foi possível carregar a cadência.'}
-      Registre a ligação mais abaixo.</div>`;
+      Registre a ligação na aba Atividades.</div>`;
   const leg=document.getElementById('call-legacy');
   if(leg)leg.open=true;
 }
@@ -5291,6 +4985,7 @@ async function cadEnviar(resultado,reuniaoEm){
     }
     _toast(json&&json.message);
     if(json&&json.lead)applyLeadUpdate(json.lead);
+    if(json?.deal&&json.lead)offerLeadDeal({id,name:json.lead.company_name||json.lead.domain},json.deal);
     if(id!==currentLeadId)return;
     _cadPend=null;
     if(json&&json.cadencia){_cad={leadId:id,data:json.cadencia};renderCadencia();}
@@ -5517,104 +5212,7 @@ async function mcExcluir(id){
 let _agDia=null;
 let _agItens={};   // activity.id → item (para os botões de resultado)
 
-function setAgendaDia(v){
-  _agDia=v||_hojeIso();
-  const inp=document.getElementById('agenda-dia');
-  if(inp)inp.value=_agDia;
-  loadAgenda();
-}
-
-async function loadAgenda(){
-  const body=document.getElementById('agenda-body');
-  if(!body)return;
-  if(!_agDia)_agDia=_hojeIso();
-  const inp=document.getElementById('agenda-dia');
-  if(inp)inp.value=_agDia;
-  // O esqueleto é montado uma vez só: o formulário do lote guarda o que o
-  // vendedor digitou quando ele troca de dia ou volta para esta tela.
-  if(!document.getElementById('ag-wrap')){
-    body.innerHTML=`<div id="ag-wrap">
-      <div id="ag-kpis"></div>
-      <div class="ag-cols">
-        <div class="ag-main" id="ag-main"></div>
-        <aside class="ag-aside">${_agLoteCardHtml()}${_agClientesCardHtml()}</aside>
-      </div>
-    </div>`;
-    const dia=document.getElementById('agl-dia');
-    if(dia)dia.value=_isoDia(_proxDiaUtil());
-  }
-  const main=document.getElementById('ag-main');
-  main.innerHTML='<div class="panel"><div class="muted-box">Carregando…</div></div>';
-  _agCarregarDisponiveis();
-  try{
-    const resp=await authFetch(`/api/agenda?dia=${encodeURIComponent(_agDia)}`);
-    if(!resp.ok){
-      document.getElementById('ag-kpis').innerHTML='';
-      main.innerHTML=`<div class="panel"><div class="muted-box">${resp.status===404
-        ?'Agenda indisponível neste servidor.'
-        :'Não foi possível carregar a agenda.'}
-        <a class="empty-cta" href="#followups">Ver tarefas</a></div></div>`;
-      return;
-    }
-    renderAgenda(await resp.json());
-  }catch(e){
-    if(e.message!=='not_authenticated')main.innerHTML='<div class="panel"><div class="muted-box">Sem conexão. Tente de novo.</div></div>';
-  }
-}
-
-async function agConcluirNegocio(botao,id){
-  botao.disabled=true;
-  try{
-    const resp=await authFetch(`/api/activities/${id}`,{method:'PATCH',body:JSON.stringify({completed:true})});
-    if(!resp.ok)throw new Error();
-    loadAgenda();loadTodayFollowupsCount();
-  }catch(e){botao.disabled=false;botao.textContent='Tentar de novo';}
-}
-
-function renderAgenda(d){
-  const res=(d&&d.resumo)||{};
-  const atr=(d&&d.atrasadas)||[];
-  const hoje=(d&&d.hoje)||[];
-  const ehHoje=(d&&d.dia||_agDia)===_hojeIso();
-  _agItens={};
-  [...atr,...hoje].forEach(it=>{if(it&&it.activity)_agItens[it.activity.id]=it;});
-  const pt=res.por_tier||{};
-  const tiers=Object.keys(pt).sort().map(k=>{
-    const m=TIER_META[k];
-    return `<span class="ag-tier-n"><span class="tier-badge ${m?m.cls:'none'}">${m?m.lbl:'Sem tier'}</span><b>${Number(pt[k]||0)}</b></span>`;
-  }).join('')||'<span class="muted">—</span>';
-  const nAtr=Number(res.atrasadas!=null?res.atrasadas:atr.length);
-  const nHoje=Number(res.hoje!=null?res.hoje:hoje.length);
-  document.getElementById('ag-kpis').innerHTML=`<div class="kpi-grid ag-kpis">
-    ${_kpi(nAtr,'Atrasadas','Ficaram de dias anteriores: comece por elas',nAtr>0)}
-    ${_kpi(nHoje,ehHoje?'Para hoje':'Neste dia','Etapas da cadência agendadas')}
-    <div class="kpi" title="Tarefas deste dia por tier do lead"><span class="kpi-lbl">Por tier</span><div class="ag-tier-row">${tiers}</div></div>
-  </div>`;
-
-  const main=document.getElementById('ag-main');
-  const neg=(d&&d.negocios)||[];
-  if(!atr.length&&!hoje.length&&!neg.length){
-    main.innerHTML=`<div class="panel"><div class="muted-box">
-      ${ehHoje?'Nada para hoje.':'Nada neste dia.'}
-      <div class="ag-empty-acts">
-        <a class="empty-cta" href="#" onclick="document.getElementById('agl-total')?.focus();return false">Agendar 1º contato</a>
-        <a class="empty-cta ghost" href="#" onclick="nav('');focusSearch();return false">Analisar empresa</a>
-      </div>
-    </div></div>`;
-    return;
-  }
-  const secao=(titulo,lista,late,classe)=>lista.length?`<section class="ag-sec">
-      <div class="ag-sec-head"><h3>${titulo}</h3><span class="fu-tag ${classe}">${lista.length}</span></div>
-      ${lista.map(it=>agItemHtml(it,late)).join('')}
-    </section>`:'';
-  const negocios=neg.length?`<section class="ag-sec">
-      <div class="ag-sec-head"><h3>Tarefas de negócios</h3><span class="fu-tag">${neg.length}</span></div>
-      <div class="panel"><ul class="deal-events">${neg.map(a=>`<li><span><a class="btn-link" href="#negocio-${a.deal_id}">${esc(a.deal_title)}</a> ${esc(ACT_LABELS[a.type]||a.type)}${a.notes?`: ${esc(a.notes)}`:''}</span>
-        <span class="deal-row-act"><time class="${new Date(a.due_at)<new Date()?'deal-late':''}">${new Date(a.due_at).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}</time>
-        <button type="button" class="btn-link" onclick="agConcluirNegocio(this,${a.id})">Concluir</button></span></li>`).join('')}</ul></div>
-    </section>`:'';
-  main.innerHTML=secao('Atrasadas',atr,true,'late')+negocios+secao(ehHoje?'Hoje':'Neste dia',hoje,false,'today');
-}
+function loadAgenda(){return loadMyWork(true);}
 
 function agItemHtml(it,late){
   const a=it.activity||{},l=it.lead||{},c=it.contato,ac=it.acao||{};
