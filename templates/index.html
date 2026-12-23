@@ -33,6 +33,9 @@
 <link rel="stylesheet" href="/static/css/crm-match.css?v=1">
 <link rel="stylesheet" href="/static/css/quem-decide.css?v=1">
 <link rel="stylesheet" href="/static/css/mfa.css?v=1">
+<link rel="stylesheet" href="/static/css/companies.css?v=1">
+<link rel="stylesheet" href="/static/css/company-page.css?v=1">
+<link rel="stylesheet" href="/static/css/my-work.css?v=1">
 </head>
 <body class="app-body">
 
@@ -44,10 +47,11 @@
   <nav class="sys-areas" aria-label="Áreas">
     <button type="button" data-route="inicio" onclick="irPara('inicio')">Início</button>
     <button type="button" data-route="negocios" onclick="irPara('negocios')">Negócios</button>
-    <button type="button" data-route="contatos" onclick="irPara('contatos')">Contatos</button>
+    <button type="button" data-route="empresas" onclick="irPara('empresas')">Empresas</button>
+    <button type="button" data-route="contatos" onclick="irPara('contatos')">Pessoas</button>
     <button type="button" data-route="followups" onclick="irPara('followups')">Atividades</button>
     <button type="button" data-route="conversas" onclick="irPara('conversas')">Conversas</button>
-    <button type="button" data-route="" onclick="irPara('')">Prospecção</button>
+    <button type="button" data-route="" onclick="irPara('')">Buscar empresa</button>
   </nav>
   <div class="sys-fim">
     <button type="button" class="sys-busca" onclick="abrirBusca()" aria-label="Buscar no sistema"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/></svg><span>Buscar</span><kbd>Ctrl K</kbd></button>
@@ -146,21 +150,6 @@
         </div>
       </div>
 
-      <div class="tb-slot" data-slot="history">
-        <input id="history-filter" class="tb-input" placeholder="Buscar empresa…"
-               oninput="filterHistory(this.value)" autocomplete="off" aria-label="Filtrar histórico" />
-        <button class="btn-outline" onclick="openExportModal()" title="Baixar os leads do período em Excel ou CSV">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Exportar
-        </button>
-      </div>
-
-      <div class="tb-slot" data-slot="pipeline">
-        <span class="tb-hint">Arraste para mudar de estágio</span>
-        <input id="pipeline-filter" class="tb-input" placeholder="Buscar no pipeline…"
-               oninput="filterPipeline(this.value)" autocomplete="off" aria-label="Buscar no pipeline" />
-      </div>
-
       <div class="tb-slot" data-slot="negocios">
         <button type="button" class="btn-outline" onclick="openDealForm()">Novo negócio</button>
       </div>
@@ -173,14 +162,12 @@
         <button class="btn-outline" onclick="chatNova()" title="Apagar esta conversa e começar outra">Nova conversa</button>
       </div>
 
-      <div class="tb-slot" data-slot="followups">
-        <button type="button" class="btn-outline" onclick="openActivityForm()">Nova atividade</button>
+      <div class="tb-slot" data-slot="empresas">
+        <button type="button" class="btn-outline" onclick="openAddCompanies()">Adicionar empresas</button>
       </div>
 
-      <div class="tb-slot" data-slot="agenda">
-        <label class="tb-lbl" for="agenda-dia">Dia</label>
-        <input type="date" id="agenda-dia" class="tb-input tb-date" onchange="setAgendaDia(this.value)" aria-label="Dia da agenda" />
-        <button class="btn-outline" onclick="setAgendaDia(_hojeIso())" title="Voltar para a agenda de hoje">Hoje</button>
+      <div class="tb-slot" data-slot="followups">
+        <button type="button" class="btn-outline" onclick="openNewActivity()">Nova atividade</button>
       </div>
 
       <!-- Ação primária: disponível em qualquer tela, menos na própria busca -->
@@ -283,6 +270,7 @@
       </section>
     </div>
 
+    <a class="btn-link ficha-volta" href="#empresas">← Todas as empresas</a>
     <div class="results-wrap">
       <div id="error-banner" class="error-msg" style="display:none"></div>
       <div id="results-section"></div>
@@ -292,7 +280,7 @@
     <section class="recent-block" id="recent-block" style="display:none">
       <div class="block-head">
         <h3>Recentes</h3>
-        <button class="btn-link" onclick="nav('history')">Ver histórico →</button>
+        <button class="btn-link" onclick="nav('empresas')">Ver todas as empresas →</button>
       </div>
       <div class="recent-grid" id="recent-grid"></div>
     </section>
@@ -370,11 +358,6 @@
     <div id="dashboard-body"></div>
   </section>
 
-  <!-- ── VIEW: PIPELINE ── -->
-  <section class="view view--wide" id="view-pipeline">
-    <div id="pipeline-body"></div>
-  </section>
-
   <!-- ── VIEW: NEGÓCIOS (funil de vendas) ── -->
   <section class="view view--wide" id="view-negocios">
     <p class="deal-notice" role="status" hidden></p>
@@ -385,11 +368,6 @@
   <section class="view view--wide" id="view-contatos">
     <p class="deal-notice" role="status" hidden></p>
     <div id="contatos-body"></div>
-  </section>
-
-  <!-- ── VIEW: AGENDA (cadência do dia) ── -->
-  <section class="view view--wide" id="view-agenda">
-    <div id="agenda-body"></div>
   </section>
 
   <!-- ── VIEW: ATIVIDADES (lista e calendário) ── -->
@@ -415,11 +393,7 @@
   </section>
 
   <!-- ── VIEW: HISTÓRICO ── -->
-  <section class="view view--wide" id="view-history">
-    <div class="tier-filter" id="history-tier-filter" role="group" aria-label="Filtrar por tier"></div>
-    <div class="view-note" id="history-count"></div>
-    <div class="panel" id="history-body"></div>
-  </section>
+  <section class="view view--wide" id="view-empresas"><div id="empresas-body"></div></section>
 
   <!-- ── VIEW: CONFIGURAÇÕES ── -->
   <section class="view" id="view-settings">
@@ -434,44 +408,6 @@
 <!-- ══════════════════════════════════
      MODAIS
 ════════════════════════════════════ -->
-
-<!-- EXPORTAR -->
-<div class="modal-overlay" id="export-modal" onclick="closeIfBackdrop(event,'export-modal')">
-  <div class="modal export-modal">
-    <button class="modal-close" onclick="closeExportModal()" aria-label="Fechar">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-    </button>
-    <h3 class="modal-title" style="text-align:left">Exportar leads</h3>
-    <p class="modal-text" style="text-align:left;margin-bottom:18px">Uma linha por lead, com os contatos.</p>
-
-    <div class="export-sec-label">Período</div>
-    <div class="export-opts">
-      <button class="export-opt" data-preset="today" onclick="setExportPreset('today')">Hoje</button>
-      <button class="export-opt" data-preset="7days" onclick="setExportPreset('7days')">Últimos 7 dias</button>
-      <button class="export-opt" data-preset="30days" onclick="setExportPreset('30days')">Últimos 30 dias</button>
-      <button class="export-opt" data-preset="month" onclick="setExportPreset('month')">Mês atual</button>
-      <button class="export-opt" data-preset="all" onclick="setExportPreset('all')">Todo o histórico</button>
-      <button class="export-opt" data-preset="custom" onclick="setExportPreset('custom')">Escolher datas</button>
-    </div>
-
-    <div id="export-custom-range" class="export-custom-range" style="display:none">
-      <div class="export-date-field">
-        <label for="export-date-start">De</label>
-        <input type="date" id="export-date-start" />
-      </div>
-      <div class="export-date-field">
-        <label for="export-date-end">Até</label>
-        <input type="date" id="export-date-end" />
-      </div>
-    </div>
-
-    <div class="export-sec-label">Formato</div>
-    <div class="export-formats">
-      <button id="export-btn-csv" class="btn-outline" onclick="runExport('csv')">CSV</button>
-      <button id="export-btn-xlsx" class="modal-cta" style="width:auto;flex:1" onclick="runExport('xlsx')">Baixar Excel</button>
-    </div>
-  </div>
-</div>
 
 <!-- RESUMO RÁPIDO DO LEAD -->
 <div class="modal-overlay" id="lead-summary-modal" onclick="closeIfBackdrop(event,'lead-summary-modal')">
@@ -568,6 +504,8 @@
 <script src="/static/js/team.js?v=1"></script>
 <script src="/static/js/filters.js?v=1"></script>
 <script src="/static/js/activities.js?v=2"></script>
+<script src="/static/js/my-work.js?v=1"></script>
+<script src="/static/js/companies.js?v=1"></script>
 <script src="/static/js/products.js?v=1"></script>
 <script src="/static/js/custom-fields.js?v=1"></script>
 <script src="/static/js/catalog.js?v=2"></script>
@@ -583,6 +521,7 @@
 <script src="/static/js/cnpj.js?v=1"></script>
 <script src="/static/js/crm-match.js?v=1"></script>
 <script src="/static/js/quem-decide.js?v=1"></script>
+<script src="/static/js/company-page.js?v=1"></script>
 <script src="/static/js/mfa.js?v=1"></script>
 <script src="/static/js/shell.js?v=5"></script>
 </body>

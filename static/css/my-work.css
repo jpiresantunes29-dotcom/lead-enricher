@@ -1,0 +1,35 @@
+/* Meu trabalho, primeira aba de Atividades. Base em styles.css (.ag-*, .atv-*, .deal-*). */
+.mw .ag-sec{margin-bottom:var(--space-6);scroll-margin-top:calc(var(--bar-h)*2 + var(--space-4))}
+.mw .ag-sec:focus{outline:none}
+.mw .ag-sec-head{flex-wrap:wrap}
+.mw .ag-sec-head h2{margin:0;font-size:15px}
+.mw .ag-sec-head .ag-tier-row{margin:0}
+.mw-barra{align-items:flex-end}
+.mw-atalhos{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
+.mw-aviso{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);
+  margin-bottom:var(--space-4);padding:var(--space-3) var(--space-4);
+  border:1px solid var(--accent-border);border-radius:var(--radius);background:var(--accent-bg);
+}
+.mw-aviso p{flex:1 1 260px;min-width:0;margin:0}
+
+/* booking.css usa o mesmo nome .ag-item para outra coisa e viraria o cartão de lado. */
+.mw .ag-item{display:block}
+.mw-cartao{margin-bottom:var(--space-3)}
+.mw-cartao .ag-item{margin-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0}
+.mw-acoes{
+  display:flex;flex-wrap:wrap;gap:var(--space-2);padding:var(--space-3) var(--space-4);
+  border:1px solid var(--border);border-top:0;border-radius:0 0 var(--radius) var(--radius);background:var(--surface);
+}
+
+.atv-contato{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin-top:var(--space-1);color:var(--text-2)}
+.atv-vinculo{display:grid;gap:var(--space-2);min-width:0}
+.atv-achados{display:grid;gap:var(--space-1);max-height:200px;overflow:auto}
+.atv-achados span{min-width:0;overflow-wrap:anywhere}
+.atv-achados small,.mw-grupos small{color:var(--text-2)}
+.mw-grupos{display:grid;gap:var(--space-2);min-width:0;margin:0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius)}
+.mw-grupos legend{padding:0 var(--space-1)}
+@media(max-width:640px){
+  .mw .deal-row-act :is(.btn-outline,button),.mw-acoes .btn-outline,.mw-aviso .btn-outline{min-height:44px}
+  .mw-atalhos .btn-link,.atv-contato .btn-link{min-height:32px;display:inline-flex;align-items:center}
+}

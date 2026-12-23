@@ -1,0 +1,82 @@
+/* Ficha da empresa em abas. Base em styles.css (.result-*, .deal-*, .btn-*). */
+
+/* ══════ ALTO DA FICHA ══════ */
+/* `clip` corta os cantos sem criar rolagem própria, o que soltaria o alto fixo. */
+.result-card.cp{overflow:clip;scroll-margin-top:calc(var(--bar-h) + var(--cp-barra,0px))}
+.cp .cp-topo{position:sticky;top:calc(var(--bar-h) + var(--cp-barra,0px));z-index:20;background:var(--bg-2)}
+.cp .result-hdr{padding:var(--space-4) 26px var(--space-3);border-bottom:0}
+.cp .result-co{flex:1 1 260px}
+.cp .result-name,.cp .result-domain{overflow-wrap:anywhere}
+.cp .call-feedback-out{margin:0 26px var(--space-3)}
+.cp-acoes{display:flex;flex-wrap:wrap;gap:var(--space-2);flex-basis:100%}
+.cp-acoes a{text-decoration:none}
+#cp-zap:empty{display:none}
+
+/* ══════ MAIS OPÇÕES ══════ */
+.cp-mais{position:relative}
+.cp-mais>summary{cursor:pointer;list-style:none}
+.cp-mais>summary::-webkit-details-marker{display:none}
+.cp-menu{
+  position:absolute;left:0;top:calc(100% + var(--space-1));z-index:30;width:min(280px,calc(100vw - 48px));
+  border:1px solid var(--border-2);border-radius:var(--radius-md);background:var(--bg-2);box-shadow:var(--shadow-lg);
+}
+.cp-menu .lead-actions{flex-direction:column;align-items:stretch;padding:var(--space-3);border:0;background:none}
+.cp-menu .la-lbl{display:none}
+.cp-menu .la-nota{margin:0}
+
+/* ══════ ABAS ══════ */
+.cp-abas{
+  display:flex;gap:var(--space-1);padding:0 calc(26px - var(--space-3));overflow-x:auto;scrollbar-width:none;
+  border-bottom:1px solid var(--border);background:var(--bg-2);
+}
+.cp-abas::-webkit-scrollbar{display:none}
+.cp-abas button{
+  flex-shrink:0;min-height:44px;padding:0 var(--space-3);white-space:nowrap;
+  border-bottom:2px solid transparent;color:var(--text-2);font-size:14px;
+}
+.cp-abas button:hover{color:var(--text)}
+.cp-abas [aria-selected="true"]{border-color:var(--accent);color:var(--text);font-weight:600}
+.cp-conta:not(:empty){
+  margin-left:var(--space-1);padding:0 var(--space-2);border-radius:var(--radius-sm);
+  background:var(--surface-2);color:var(--text-2);font-size:12px;font-weight:500;
+}
+
+/* ══════ PAINÉIS ══════ */
+.cp-painel{min-width:0}
+.cp .cp-painel>:first-child{border-top:0}
+.cp #quem-decide{padding-top:var(--space-1)}
+.cp-bloco{padding:var(--space-4) 26px}
+#cp-contatos>.cp-bloco{border-top:1px solid var(--border)}
+.cp-bloco h4{margin-bottom:var(--space-2);font-size:14px;font-weight:600}
+.cp-lista{list-style:none;margin:0;padding:0}
+.cp-lista li:first-child{border-top:0}
+.cp-item{flex:1;min-width:0;overflow-wrap:anywhere}
+.cp-item .btn-link{text-align:left}
+.cp-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin-top:var(--space-1);color:var(--text-2);font-size:12.5px}
+.cp-meta .cp-atraso{color:var(--err);font-weight:600}
+.cp-vazio,.cp-custo p{color:var(--text-2);font-size:13px}
+.cp-custo{display:grid;justify-items:start;gap:var(--space-3);max-width:62ch}
+.cp #timeline-box .tl-item .btn-link{flex-shrink:0}
+.cp :is(.cp-abas button,.cp-acoes a,.cp-acoes button,.cp-mais summary,.cp-painel a,.cp-painel button):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* ══════ CELULAR ══════ */
+/* Só as abas ficam fixas: o alto inteiro tomaria meia tela. */
+@media(max-width:860px){
+  .cp .cp-topo{display:contents}
+  #cp-abas{position:sticky;top:var(--bar-h);z-index:20}
+  .cp .result-hdr{padding-left:18px;padding-right:18px}
+  .cp .call-feedback-out{margin-left:18px;margin-right:18px}
+  .cp-abas{padding:0 calc(18px - var(--space-3))}
+  .cp-bloco{padding-left:18px;padding-right:18px}
+}
+@media(max-width:640px){
+  .cp-lista .deal-row-act{margin-top:var(--space-1)}
+  .cp-acoes{position:relative}
+  .cp-mais{position:static}
+  .cp-menu{width:100%}
+}
+.stage-sel{min-height:30px;max-width:100%;padding:0 var(--space-2);font:inherit;font-size:13px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-md)}
+@media(pointer:coarse){.stage-sel{min-height:44px}}
+.ficha-volta{display:none;margin-bottom:var(--space-2)}
+.view.ficha .ficha-volta{display:inline-block}
+.view.ficha .search-layout{display:none}
