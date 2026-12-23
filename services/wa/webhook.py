@@ -50,6 +50,16 @@ def phone_number_id_do_corpo(corpo: bytes) -> Optional[str]:
     return None
 
 
+def contas_do_corpo(corpo: bytes) -> list:
+    """As contas (WABA) do aviso. Como o número acima, só serve para achar o segredo."""
+    try:
+        dados = json.loads(corpo or b"{}")
+    except (ValueError, TypeError):
+        return []
+    entradas = dados.get("entry") if isinstance(dados, dict) else None
+    return list({str(e["id"]) for e in entradas or [] if isinstance(e, dict) and e.get("id")})
+
+
 def app_secret() -> str:
     return (os.getenv("WHATSAPP_APP_SECRET") or "").strip()
 

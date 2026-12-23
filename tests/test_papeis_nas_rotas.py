@@ -3,12 +3,15 @@ from datetime import timedelta
 
 import pytest
 
+from main import app
 from models.database import (
-    Activity, Contact, CustomerDomain, Deal, DecisionMaker, FormSubmission, Lead, LeadForm, Member,
-    Pipeline, Stage, StageTask, utcnow,
+    Activity, Contact, CustomerDomain, Deal, DecisionMaker, EmailMessage, FormSubmission, Job, Lead,
+    LeadForm, Member, Person, Pipeline, Stage, StageTask, utcnow,
 )
-from services import cnpj as cartoes
-from tests.test_equipe import ANA, BIA, _entrar, _ok, _recusa, como, db  # noqa: F401
+from routers import enrichment, integrations
+from routers.extension import get_ext_user
+from services import cnpj as cartoes, enrichment_service, jobs
+from tests.test_equipe import ANA, BIA, _entrar, _login, _ok, _recusa, como, db  # noqa: F401
 from tests.test_papeis import _dar, _papel
 
 NUMERO = "11222333000181"
@@ -379,3 +382,99 @@ def test_consulta_ao_crm_nao_mostra_o_que_e_de_colega(como, db, cena, da_ana):
     assert visto.status_code == 200 and "Cadastro de um colega" in visto.text
     assert "Sigiloso" not in visto.text and "#negocio" not in visto.text
     assert "Sigiloso" in como(ANA).get(f"/api/crm-match/leads/{cena[BIA]}").text
+
+
+# ── O papel vale por qualquer caminho ────────────────────────────────────────
+COLETA = {"company_name": "NOME TROCADO", "sector": "SETOR TROCADO", "status": "enriched"}
+
+
+@pytest.fixture
+def coleta(monkeypatch):
+    monkeypatch.setattr(enrichment_service, "enrich_company", lambda _dominio: dict(COLETA))
+
+
+def test_orcamento_nao_mostra_o_contato_escondido(como, db, cena, da_ana):
+    _, negocio = da_ana
+    orcamento = _ok(como(ANA).post("/api/quotes", json={"deal_id": negocio, "items": []}), 201)
+    c = _restringir(como, contacts__view="mine")
+    r = c.get(f"/api/quotes/{orcamento['id']}")
+    assert r.status_code == 200
+    assert "rui@bia.com.br" not in r.text and "987654321" not in r.text
+
+
+def test_email_do_negocio_abre_sem_a_pessoa_escondida(como, db, cena, da_ana):
+    _, negocio = da_ana
+    c = _restringir(como, contacts__view="mine", deals__edit="all")
+    assert _ok(c.get(f"/api/deals/{negocio}"))["contact"]["hidden"]
+    assert "rui@bia.com.br" not in c.get(f"/api/email-box/compose?deal_id={negocio}").text
+
+
+def test_historico_troca_o_endereco_escondido_pelo_nome(como, db, cena, da_ana):
+    pessoa, negocio = da_ana
+    org = db.get(Member, ANA).org_id
+    for n, direcao in enumerate(("out", "in")):
+        pontas = ["ana@acme.com.br", "rui@bia.com.br"][::1 if direcao == "out" else -1]
+        db.add(EmailMessage(
+            org_id=org, user_id=ANA, deal_id=negocio, contact_id=pessoa, direction=direcao,
+            message_id=str(n), from_address=pontas[0], to_address=pontas[1], subject="s", body="b"))
+    db.commit()
+    rotas = (f"/api/deals/{negocio}/timeline", f"/api/email-box/messages?deal_id={negocio}")
+    c = _restringir(como, contacts__view="mine")
+    for rota in rotas:
+        r = c.get(rota)
+        assert r.status_code == 200 and "rui@bia.com.br" not in r.text and "ana@acme.com.br" in r.text
+    assert all("rui@bia.com.br" in como(ANA).get(rota).text for rota in rotas)
+
+
+def test_pesquisar_de_novo_nao_troca_a_ficha_de_quem_so_ve(como, db, cena, coleta):
+    c = _restringir(como, companies__edit="mine")
+    assert c.post("/api/enrich", json={"domain": "ana.com.br"}).status_code == 200
+    lote = _ok(c.post("/api/batches", json={"domains": ["ana.com.br"]}))["batch_id"]
+    assert c.post(f"/api/batches/{lote}/run").status_code == 200
+    db.expire_all()
+    empresa = db.get(Lead, cena[ANA])
+    assert (empresa.company_name, empresa.owner_id) == ("ana.com.br", ANA)
+    como(ANA).post("/api/enrich", json={"domain": "ana.com.br"})
+    db.expire_all()
+    assert db.get(Lead, cena[ANA]).company_name == "NOME TROCADO"
+
+
+def test_lote_para_quando_a_pessoa_perde_a_permissao(como, db, cena, coleta):
+    lote = _ok(como(BIA).post("/api/batches", json={"domains": ["nova1.com.br"]}))["batch_id"]
+    _restringir(como, companies__import=False)
+    jobs.run_pending(db)
+    assert db.query(Lead).filter_by(domain="nova1.com.br").count() == 0
+    job = db.query(Job).filter_by(batch_id=lote).one()
+    assert job.status == "failed" and "permissão" in job.error
+
+
+def test_extensao_nao_mexe_na_empresa_de_quem_so_ve(como, db, cena):
+    c = _restringir(como, companies__edit="mine")
+    pessoa = Person(full_name="Novo Nome", title="X", company_domain="ana.com.br", source="x",
+                    dedupe_key="k2")
+    db.add(pessoa)
+    db.commit()
+    app.dependency_overrides[get_ext_user] = lambda: _login(BIA)
+    _recusa(c.post("/api/extension/save", json={"person_id": pessoa.id}), 403)
+    assert [d.name for d in db.query(DecisionMaker).filter_by(lead_id=cena[ANA])] == ["Rui"]
+
+
+def test_contatos_publicos_nao_somem_para_quem_so_ve(como, db, cena, monkeypatch):
+    monkeypatch.setattr(enrichment, "find_decision_makers",
+                        lambda **_k: pytest.fail("não deveria buscar"))
+    db.query(DecisionMaker).filter_by(lead_id=cena[ANA]).one().source = "free"
+    db.commit()
+    c = _restringir(como, companies__edit="none")
+    r = _ok(c.get(f"/api/leads/{cena[ANA]}/contacts"))
+    assert [p["name"] for p in r["contatos"]] == ["Rui"] and r["erro"]
+
+
+def test_resumo_da_ia_nao_e_refeito_por_quem_so_ve(como, db, cena, monkeypatch):
+    for nome, valor in (("is_configured", True), ("tem_dados", True), ("generate_summary", "OUTRO")):
+        monkeypatch.setattr(integrations.ai_insights, nome, lambda *_a, _v=valor: _v)
+    db.get(Lead, cena[ANA]).ai_summary = "Original."
+    db.commit()
+    c = _restringir(como, companies__edit="none")
+    _recusa(c.post(f"/api/leads/{cena[ANA]}/ai-summary?force=true"), 403)
+    db.expire_all()
+    assert db.get(Lead, cena[ANA]).ai_summary == "Original."

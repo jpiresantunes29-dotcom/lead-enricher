@@ -652,7 +652,8 @@ function renderDeal(){
 }
 
 function openDealEmail(){
-  window.openEmailComposer?.({dealId:_deal.id,contactId:_deal.contact?.id||null,leadId:_deal.lead?.id||null});
+  // Sem ver a pessoa, o e-mail abre só com o negócio.
+  window.openEmailComposer?.({dealId:_deal.id,contactId:_deal.contact?.hidden?null:_deal.contact?.id||null,leadId:_deal.lead?.id||null});
 }
 
 /* O e-mail entra no histórico e pode criar uma tarefa de retorno. */

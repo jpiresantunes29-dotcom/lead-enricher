@@ -336,12 +336,12 @@ async function contactZapResposta(valor){
 }
 
 function renderContact(){
-  const c=_contact,livre=!c.opted_out_at;
+  const c=_contact,livre=!c.opted_out_at,recusou=canal=>(c.refused||[]).includes(canal);
   const linha=(rotulo,valor)=>valor?`<div><dt>${rotulo}</dt><dd>${valor}</dd></div>`:'';
   const canais=!livre?'':[
-    c.phone&&`<a class="btn-outline" href="tel:${esc(c.phone)}">Ligar</a>`,
-    zapDe(c)&&`<a class="btn-outline" href="${esc(zapDe(c))}" target="_blank" rel="noopener" onclick="contactZap()">WhatsApp</a>`,
-    c.email&&`<button type="button" class="btn-outline" onclick="openEmailComposer({contactId:${c.id}})">E-mail</button>`,
+    c.phone&&!recusou('phone')&&`<a class="btn-outline" href="tel:${esc(c.phone)}">Ligar</a>`,
+    zapDe(c)&&!recusou('whatsapp')&&`<a class="btn-outline" href="${esc(zapDe(c))}" target="_blank" rel="noopener" onclick="contactZap()">WhatsApp</a>`,
+    c.email&&!recusou('email')&&`<button type="button" class="btn-outline" onclick="openEmailComposer({contactId:${c.id}})">E-mail</button>`,
   ].filter(Boolean).join('');
   document.getElementById('contatos-body').innerHTML=`
     <a class="btn-link" href="#contatos">Voltar aos contatos</a>

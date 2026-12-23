@@ -572,3 +572,51 @@ def test_criar_empresa_exige_permissao(db, como, equipe, na_extensao, papel):
     assert na_extensao.pedir(BIA, "save").status_code == 403
     assert not db.query(Lead).count()
     assert na_extensao.pedir(ANA, "save").status_code == 200
+
+
+# ── A mesma pessoa pela ficha e pela busca ───────────────────────────────────
+@pytest.fixture
+def na_ficha(db, equipe, monkeypatch):
+    chamadas = []
+
+    def achar(**pedido):
+        chamadas.append(pedido)
+        return {"emails": [{"email": "l1@sol.com.br", "status": "valid", "confidence": 90}],
+                "phones": [{"e164": "+5541988881234", "type": "mobile", "confidence": 90}],
+                "title": "Diretora", "credits": 6}
+
+    monkeypatch.setattr(lusha, "find_contacts", achar)
+    empresa = Lead(user_id=ANA, org_id=equipe, raw_input_domain="sol.com.br", domain="sol.com.br",
+                   company_name="Sol", status="imported")
+    db.add(empresa)
+    db.flush()
+    dm = DecisionMaker(lead_id=empresa.id, name="Pessoa l1", linkedin_url=LI, source="free",
+                       revealed=False)
+    db.add(dm)
+    db.commit()
+    return SimpleNamespace(rota=f"/api/decision-makers/{dm.id}/reveal", chamadas=chamadas)
+
+
+def test_comprado_na_ficha_pode_ser_salvo_pela_busca(db, como, na_ficha, fora):
+    assert como(ANA).post(na_ficha.rota, json={"lookup": True}).status_code == 200
+    fora.achados = [_contato("l1", linkedin_url=LI)]
+    busca = {"titles": ["CTO"]}
+    pessoa = como(ANA).post("/api/people-search", json=busca).json()["people"][0]
+    assert pessoa["paid"] and pessoa["contact_id"] is None
+    r = como(ANA).post("/api/people-search/save", json={"id": "l1", "seal": pessoa["seal"]})
+    assert r.status_code == 201
+    contato = db.query(Contact).one()
+    depois = como(ANA).post("/api/people-search", json=busca).json()["people"][0]
+    assert depois["contact_id"] == contato.id
+    compras = db.query(CreditEntry).filter(CreditEntry.key.like("reveal:%"))
+    assert {e.contact_id for e in compras} == {contato.id}
+
+
+def test_ficha_cobra_so_o_que_a_busca_nao_comprou(db, como, na_ficha, fora):
+    fora.respostas = {"l1": _pago("l1", linkedin_url=LI)}
+    assert _revelar(como(ANA), fields=["emails"]).json()["credits"] == 1
+    preco = como(ANA).get(na_ficha.rota).json()
+    assert preco["fields"] == ["phones"] and preco["credits"] > 0
+    r = como(ANA).post(na_ficha.rota, json={"lookup": True, "reveal": ["phones"]}).json()
+    assert r["contato"]["phone"] and not na_ficha.chamadas
+    assert como(ANA).get(na_ficha.rota).json()["credits"] == 0

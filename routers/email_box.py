@@ -128,9 +128,12 @@ def _conta(c: EmailAccount) -> dict:
             "last_sync_at": utc_na_saida(c.last_sync_at)}
 
 
-def _mensagem(m: EmailMessage, membro: Member, nomes: dict, pessoas: dict) -> dict:
+def _mensagem(m: EmailMessage, membro: Member, nomes: dict, pessoas: dict, fora: dict) -> dict:
+    escondida = fora.get(m.contact_id) if m.user_id != membro.user_id else None
     return {"id": m.id, "direction": m.direction, "status": caixa.situacao(m), "error": m.error,
-            "from": m.from_address, "to": m.to_address, "subject": m.subject, "body": m.body,
+            "from": m.from_address if m.direction == "out" else escondida or m.from_address,
+            "to": m.to_address if m.direction == "in" else escondida or m.to_address,
+            "subject": m.subject, "body": m.body,
             "sent_at": utc_na_saida(m.sent_at), "mine": m.user_id == membro.user_id,
             "owner_name": nomes.get(m.user_id),
             "contact": pessoas.get(m.contact_id),
@@ -142,7 +145,8 @@ def _saida(db: Session, membro: Member, mensagens: list) -> list:
     pessoas = {c.id: {"id": c.id, "name": c.name} for c in db.query(Contact.id, Contact.name)
                .filter(Contact.id.in_(ids), Contact.org_id == membro.org_id)} if ids else {}
     nomes = nomes_da_equipe(db, membro.org_id)
-    return [_mensagem(m, membro, nomes, pessoas) for m in mensagens]
+    fora = permissoes.nomes_escondidos(db, membro, mensagens)
+    return [_mensagem(m, membro, nomes, pessoas, fora) for m in mensagens]
 
 
 # ── Contas ───────────────────────────────────────────────────────────────────

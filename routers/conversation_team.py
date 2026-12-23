@@ -171,7 +171,7 @@ def _exigir_destino(db: Session, membro: Member, conversa: Conversation, body: D
             m.user_id for m in filas.pessoas_ativas(db, conversa.queue_id)}):
         raise HTTPException(status_code=403, detail=(
             "Só o dono do número transfere a conversa. Você pode devolvê-la."))
-    pessoa = db.get(Member, destino)
+    pessoa = db.get(Member, destino, populate_existing=True)
     if pessoa is None or pessoa.org_id != membro.org_id:
         raise HTTPException(status_code=404, detail="Pessoa não encontrada.")
     if not pessoa.active:
@@ -185,6 +185,8 @@ def _exigir_destino(db: Session, membro: Member, conversa: Conversation, body: D
 @router.put("/{conversa_id}/assignee")
 def transferir(conversa_id: int, body: Destino, db: Session = Depends(get_db),
                membro: Member = Depends(membro_atual)):
+    if body.user_id is not None:
+        filas.segurar_pessoa(db, body.user_id, membro.org_id)
     conversa = _conversa(db, membro, conversa_id, travar=True)
     dona = conversa.user_id == membro.user_id
     pessoa, fila = _exigir_destino(db, membro, conversa, body)

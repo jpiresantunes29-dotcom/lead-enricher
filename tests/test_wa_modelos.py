@@ -1,4 +1,5 @@
 """Modelos oficiais: regras da Meta, aprovação, situação e envio com a janela fechada."""
+import json
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -12,11 +13,11 @@ from sqlalchemy.pool import StaticPool
 
 from middleware.auth import get_current_user
 from models.database import (
-    HUMAN_HANDOFF, Base, Contact, Conversation, Member, Org, ServiceQueue, ServiceQueueMember, WaMessage,
-    WaTemplate, WhatsAppConnection, get_db, utcnow,
+    HUMAN_HANDOFF, Base, Contact, Conversation, Lead, Member, Org, ServiceQueue, ServiceQueueMember,
+    WaMessage, WaTemplate, WhatsAppConnection, get_db, utcnow,
 )
 from routers import wa, wa_templates
-from services.wa import client as wa_client, modelos
+from services.wa import client as wa_client, modelos, webhook
 
 ANA, BIA, CAIO, FORA = "ana-111", "bia-222", "caio-333", "fora-999"
 TOKEN = "segredo-que-nao-pode-vazar"
@@ -164,7 +165,7 @@ def test_aprovacao_pela_conta_da_pessoa_e_recusa_sem_vazar_segredo(db, como, con
     r = como(ANA).post(url)
     assert r.status_code == 502 and TOKEN not in r.text
     assert db.get(WaTemplate, tid).status == "draft"
-    meta.side_effect = requests.ConnectionError(TOKEN)
+    meta.side_effect = requests.ConnectTimeout(TOKEN)
     r = como(ANA).post(url)
     assert r.status_code == 502 and TOKEN not in r.text
 
@@ -315,3 +316,107 @@ def test_quem_recusou_whatsapp_nao_recebe_resposta_manual(db, como, conta):
     with patch("services.wa.client.send_text") as texto:
         r = como(ANA).post(f"/api/wa/conversations/{cid}/reply", json={"texto": "Promoção"})
     assert r.status_code == 409 and not texto.called
+
+
+# ── Quando a Meta não responde ───────────────────────────────────────────────
+def _empresa(db):
+    empresa = Lead(user_id=ANA, org_id="org-1", raw_input_domain="a.com", domain="a.com",
+                   company_name="Acme", status="enriched", phone="+5511988887777",
+                   relationship="LEAD")
+    db.add(empresa)
+    db.query(WhatsAppConnection).one().template_name = "primeiro"
+    db.commit()
+    return empresa.id
+
+
+def _mudo():
+    return patch("services.wa.client.requests.post", side_effect=requests.ReadTimeout())
+
+
+def test_convite_sem_resposta_nao_sai_duas_vezes(db, como, conta):
+    empresa = _empresa(db)
+    with _mudo() as post:
+        r = [como(ANA).post("/api/wa/start", json={"lead_id": empresa}) for _ in range(2)]
+    assert [x.status_code for x in r] == [504, 409] and post.call_count == 1
+    assert db.query(WaMessage).one().status == "sending"
+
+
+def test_modelo_sem_resposta_segura_o_convite(db, como, conta):
+    empresa = _empresa(db)
+    cid, tid = _conversa(db, lead_id=empresa), _modelo(db)
+    with _mudo() as post:
+        assert _enviar(como(ANA), cid, tid).status_code == 504
+        assert como(ANA).post("/api/wa/start", json={"lead_id": empresa}).status_code == 409
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("corpo, esperado, envios", [
+    (ValueError(), 504, 1), ({"error": {"code": 131000, "message": "x"}}, 502, 2)])
+def test_queda_da_meta_so_e_recusa_quando_ela_diz(db, como, conta, corpo, esperado, envios):
+    cid, tid = _conversa(db), _modelo(db)
+    resposta = MagicMock(status_code=503)
+    resposta.json.side_effect = [corpo] * 2
+    with patch("services.wa.client.requests.post", return_value=resposta) as post:
+        assert _enviar(como(ANA), cid, tid).status_code == esperado
+        _enviar(como(ANA), cid, tid)
+    assert post.call_count == envios
+
+
+def test_resposta_manual_sem_confirmacao_fica_no_historico(db, como, conta):
+    cid = _conversa(db, aberta=True)
+    with _mudo():
+        r = como(ANA).post(f"/api/wa/conversations/{cid}/reply", json={"texto": "Oi"})
+    assert r.status_code == 504 and "não confirmou" in r.json()["detail"]
+    mensagem = db.query(WaMessage).filter_by(direction="out").one()
+    assert (mensagem.body, mensagem.status) == ("Oi", "sending")
+
+
+# ── Avisos e lista da Meta ───────────────────────────────────────────────────
+def _remoto(corpo, situacao):
+    return _resposta({"data": [{
+        "id": "m-1", "name": BASE["name"], "language": "pt_BR", "status": situacao,
+        "category": "UTILITY", "components": modelos.montar({**BASE, "body": corpo})}]})
+
+
+@pytest.mark.parametrize("chegou", [True, False])
+def test_correcao_sem_resposta_segue_o_que_a_meta_tem(db, como, conta, meta, chegou):
+    c, novo = como(ANA), "Olá {{1}}, pedido {{2}} novo."
+    tid = _modelo(db, status="rejected")
+    assert c.put(f"/api/wa/templates/{tid}", json={**BASE, "body": novo}).status_code == 200
+    meta.side_effect = requests.ReadTimeout()
+    assert c.post(f"/api/wa/templates/{tid}/submit").status_code == 502
+    db.expire_all()
+    assert db.get(WaTemplate, tid).status == modelos.ENVIANDO
+    meta.side_effect = None
+    meta.return_value = _remoto(novo, "APPROVED") if chegou else _remoto(BASE["body"], "REJECTED")
+    db.query(WaTemplate).update({WaTemplate.synced_at: utcnow() - timedelta(minutes=5)})
+    db.commit()
+    assert c.post("/api/wa/templates/sync").status_code == 200
+    modelo = c.get("/api/wa/templates").json()["templates"][0]
+    assert modelo["status"] == ("approved" if chegou else "draft") and modelo["body"] == novo
+
+
+def _aviso(c, segredo, evento, conta="waba-1"):
+    corpo = json.dumps({"entry": [{"id": conta, "changes": [{
+        "field": "message_template_status_update",
+        "value": {"event": evento, "message_template_id": "m-1", "reason": "NONE"}}]}]}).encode()
+    return c.post("/api/wa/webhook", content=corpo, headers={
+        webhook.SIGNATURE_HEADER: webhook.expected_signature(corpo, segredo)})
+
+
+def test_aviso_de_modelo_usa_o_segredo_da_conta(db, como, conta):
+    tid = _modelo(db, status="pending")
+    assert _aviso(como(ANA), "errado", "APPROVED").status_code == 403
+    assert _aviso(como(ANA), "s", "APPROVED", conta="outra").status_code == 403
+    assert _aviso(como(ANA), "s", "APPROVED").status_code == 200
+    db.expire_all()
+    assert db.get(WaTemplate, tid).status == "approved"
+
+
+def test_modelo_reativado_volta_a_valer(db, como, conta):
+    tid = _modelo(db)
+    for evento, situacao in (("FLAGGED", "approved"), ("PAUSED", "paused"), ("NOVIDADE", "paused"),
+                             ("REINSTATED", "approved"), ("DISABLED", "disabled")):
+        assert _aviso(como(ANA), "s", evento).status_code == 200
+        db.expire_all()
+        assert db.get(WaTemplate, tid).status == situacao

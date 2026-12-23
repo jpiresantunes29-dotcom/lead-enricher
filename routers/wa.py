@@ -111,8 +111,15 @@ async def receber_webhook(
     # explicação está em webhook.phone_number_id_do_corpo.
     pnid = webhook.phone_number_id_do_corpo(corpo)
     dono, cred = credenciais.por_phone_number_id(db, pnid)
+    donos = [dono] if webhook.verify_signature(
+        corpo, assinatura, secret=cred.app_secret or None) else []
+    if not donos and not pnid:
+        # O aviso sobre modelos traz só a conta (WABA), e ela pode ter mais de uma conexão.
+        donos = [user_id for user_id, segredo in credenciais.segredos_da_conta(
+                     db, webhook.contas_do_corpo(corpo))
+                 if webhook.verify_signature(corpo, assinatura, secret=segredo)]
 
-    if not webhook.verify_signature(corpo, assinatura, secret=cred.app_secret or None):
+    if not donos:
         # 403 de propósito: requisição sem assinatura válida não é a Meta, e
         # não queremos que ela seja reentregue.
         raise HTTPException(status_code=403, detail="Assinatura inválida.")
@@ -124,7 +131,7 @@ async def receber_webhook(
         return {"ok": True, "mensagens": 0}
 
     try:
-        conversas = _processar(db, dados, dono)
+        conversas = [c for d in donos for c in _processar(db, dados, d)]
         db.commit()
     except Exception:
         db.rollback()
@@ -434,9 +441,10 @@ def iniciar_conversa(
         variaveis=[lead.company_name or lead.domain or ""] if body.usar_nome_da_empresa else None,
         cred=cred,
     )
-    if not envio.ok:
+    if not envio.ok and not envio.sem_resposta:
         raise HTTPException(status_code=502, detail=f"A Meta recusou o envio ({envio.error}).")
 
+    # Sem resposta da Meta o convite pode ter saído: fica gravado e segura um segundo, pago.
     conversa = states.start(db, lead, telefone, user_id,
                             decision_maker_id=body.decision_maker_id)
     db.flush()   # a conversa nova precisa de id antes da mensagem apontar para ela
@@ -445,15 +453,19 @@ def iniciar_conversa(
     db.add(WaMessage(
         conversation_id=conversa.id, direction="out",
         wa_message_id=envio.wa_message_id, type="template",
-        template_name=cred.template_name, status="sent", sent_by="human",
+        template_name=cred.template_name, status="sent" if envio.ok else "sending",
+        sent_by="human",
         body=corpo,
     ))
     states.register_outbound(db, conversa, corpo)
     db.add(Activity(
         lead_id=lead.id, user_id=user_id, type="note",
-        notes=f"Convite de WhatsApp enviado para {telefone}.",
+        notes=(f"Convite de WhatsApp enviado para {telefone}." if envio.ok else
+               f"Convite de WhatsApp para {telefone}: a Meta não confirmou o envio."),
     ))
     db.commit()
+    if envio.sem_resposta:
+        raise HTTPException(status_code=504, detail=client.AVISO_SEM_RESPOSTA)
     db.refresh(conversa)
 
     return WaStartResponse(
@@ -1016,7 +1028,7 @@ def responder(
 
     assumir_se_na_fila(db, conversa, user_id)
     envio = client.send_text(conversa.phone_e164, texto, cred=cred)
-    if not envio.ok:
+    if not envio.ok and not envio.sem_resposta:
         raise HTTPException(status_code=502, detail=f"A Meta recusou o envio ({envio.error}).")
 
     if conversa.ai_status == AI_ACTIVE:
@@ -1024,7 +1036,7 @@ def responder(
     db.add(WaMessage(
         conversation_id=conversa.id, direction="out",
         wa_message_id=envio.wa_message_id, type="text",
-        body=texto, status="sent", sent_by="human",
+        body=texto, status="sent" if envio.ok else "sending", sent_by="human",
     ))
     states.register_outbound(db, conversa, texto)
     conversa.snoozed_until = None
@@ -1032,6 +1044,8 @@ def responder(
         states.registrar(db, AUDIT_RELACIONAMENTO, states.ATOR_HUMANO, conversa=conversa,
                          detalhe=f"Equipe: {nome_de(db, user_id)} respondeu pelo seu número.")
     db.commit()
+    if envio.sem_resposta:
+        raise HTTPException(status_code=504, detail=client.AVISO_SEM_RESPOSTA)
     db.refresh(conversa)
 
     return ver_conversa(conversa.id, db, current_user)

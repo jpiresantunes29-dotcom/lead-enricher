@@ -34,7 +34,7 @@ from services.empresas import EMPRESA_DE_COLEGA, empresa_visivel, escondida, vis
 from services.orgs import membro_do_usuario
 from services.people import company_lookup, optout, pagos, repository as repo, waterfall
 from services.people import email_patterns as ep
-from services.permissoes import conferir, pode
+from services.permissoes import conferir, conferir_empresa, pode
 from services.people.identity import extract_title, linkedin_slug as norm_slug, parse_headline
 from services.providers import configured_providers
 
@@ -482,7 +482,6 @@ def save_to_pipeline(
     get_or_create_profile(db, user_id)
     membro = membro_do_usuario(db, user_id)
     _exigir_ativo(membro)
-    conferir(membro, "companies.create")
 
     person = db.query(Person).filter(Person.id == body.person_id).first()
     if not person:
@@ -510,7 +509,10 @@ def save_to_pipeline(
         )
     if not lead and escondida(db, user_id, domain):
         raise HTTPException(status_code=409, detail=EMPRESA_DE_COLEGA)
-    if not lead:
+    if lead:
+        conferir_empresa(db, user_id, lead)
+    else:
+        conferir(membro, "companies.create")
         company = repo.get_company(db, domain) if domain else None
         lead = Lead(
             user_id=user_id,

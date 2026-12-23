@@ -12,11 +12,11 @@ from models.schemas import (
 )
 from services import enrichment_service
 from services.decision_finder import find_decision_makers
-from services.empresas import empresa_visivel, visiveis
+from services.empresas import dono_de, empresa_visivel, visiveis
 from services import creditos
 from services.creditos import Recusa
 from services.people import pagos
-from services.permissoes import conferir_empresa, exigir
+from services.permissoes import conferir_empresa, exigir, pode_mexer
 from services.providers import lusha_prospecting
 from middleware.auth import get_current_user
 from middleware.limites import limiter
@@ -276,6 +276,17 @@ def contatos_da_empresa(
     if page < 0:
         page = 0
 
+    if not pode_mexer(db, db.get(Member, user_id), "companies.edit", dono_de(lead)):
+        # Buscar de novo troca a lista da ficha: quem só pode ver recebe a que está salva.
+        guardados = db.query(DecisionMaker).filter(
+            DecisionMaker.lead_id == lead.id, DecisionMaker.source.in_(("lusha", "free")))
+        total = guardados.count()
+        pagina = (guardados.order_by(DecisionMaker.id).offset(page * page_size).limit(page_size).all())
+        return ContatosResponse(
+            success=True, message=f"{total} contato(s) salvos nesta empresa.", fonte="free",
+            total=total, page=page, page_size=page_size, contatos=_com_pagos(db, user_id, pagina),
+            erro="Seu papel permite ver esta empresa, mas não atualizar os contatos dela.")
+
     erro_lusha: dict = {}
     resultado = None
     if chave and dominio:
@@ -434,14 +445,16 @@ def custo_da_revelacao(
     """O que a ficha mostra antes do clique: custo, limite e o que já foi pago. Não gasta."""
     dm = _contato_visivel(db, membro.user_id, dm_id)
     contato = _com_pagos(db, membro.user_id, [dm])[0]
-    pedido = _pedido_do_contato(dm)
     pago = bool(contato.revealed)
+    pedido = _pedido_do_contato(dm)
+    comprado = pagos.guardados(db, membro.user_id, [pedido]).get(pedido.id)
+    falta = {} if dm.revealed else pagos.que_falta(pedido, comprado).costs
     return {
         "connected": bool(_lusha_key_utilizavel(db.get(Profile, membro.user_id))),
-        "credits": 0 if pago else sum(pedido.costs.values()),
-        "fields": sorted(pedido.costs),
+        "credits": sum(falta.values()),
+        "fields": sorted(falta),
         # Sem o código do Lusha, a procura é pelo nome e o custo é o máximo provável.
-        "lookup": not dm.lusha_contact_id,
+        "lookup": not dm.lusha_contact_id and not (comprado or {}).get("lusha_id"),
         "contact": contato if pago else None,
         "saved": bool(dm.revealed),
         "used_month": creditos.usado_no_mes(db, membro), "limit": membro.credit_limit,
@@ -495,12 +508,18 @@ def revelar_contato(
     pedido = _pedido_do_contato(dm)
     campos = [c for c in body.reveal if c in pagos.CAMPOS] if body.reveal else list(pagos.CAMPOS)
     pago = pagos.guardados(db, user_id, [pedido]).get(pedido.id)
-    procura = body.lookup and not dm.lusha_contact_id
+    if pago:
+        if pedido.id not in pagos.sem_bloqueados(db, {pedido.id: pago}):
+            raise HTTPException(status_code=410, detail=pagos.REMOVIDO)
+        # Pelo código do Lusha sai só o que falta, sem pagar de novo o que já veio.
+        pedido = pagos.que_falta(pedido, pago)
+    do_lusha = dm.lusha_contact_id or (pago or {}).get("lusha_id")
+    procura = body.lookup and not do_lusha
 
-    if dm.revealed or (procura and pago):
+    if dm.revealed or (pago and not any(c in pedido.costs for c in campos)):
         return RevelarResponse(success=True, message="Contato já revelado.", ja_revelado=True,
                                contato=_com_pagos(db, user_id, [dm])[0], creditos_gastos=0)
-    if not dm.lusha_contact_id and not procura:
+    if not do_lusha and not procura:
         raise HTTPException(
             status_code=422,
             detail="Este contato veio de fonte pública e não pode ser revelado pela Lusha.")

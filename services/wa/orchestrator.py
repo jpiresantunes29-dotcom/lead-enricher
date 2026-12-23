@@ -256,6 +256,17 @@ def _turno(db: Session, conversa: Conversation, agora) -> Turno:
     # do lead, e é o WhatsApp dele que o lead vê do outro lado.
     envio = client.send_text(conversa.phone_e164, texto,
                              cred=credenciais.do_usuario(db, conversa.user_id))
+    if envio.sem_resposta:
+        db.add(WaMessage(
+            conversation_id=conversa.id, direction="out", type="text", body=texto,
+            status="sending", sent_by="ai", intent_detected=leitura.intencao,
+        ))
+        states.register_outbound(db, conversa, texto)
+        return _passar_para_humano(
+            db, conversa,
+            "A Meta não confirmou a resposta automática. Ela pode ter saído: confira antes de repetir.",
+            intencao=leitura.intencao,
+        )
     if not envio.ok:
         return _passar_para_humano(
             db, conversa,

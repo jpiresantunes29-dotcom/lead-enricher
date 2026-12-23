@@ -260,7 +260,7 @@ async function enpSalvar(i){
   if(!p||_enpOcupado)return;
   _enpOcupado=true;
   try{
-    await salvarPessoaNoCrm(p.id?{id:p.id}:{person:{name:p.name,title:p.title,company_name:p.company_name,cnpj:p.cnpj||null},lead_id:p.lead_id||null},r=>{
+    await salvarPessoaNoCrm(p.id?{id:p.id,seal:p.seal||null}:{person:{name:p.name,title:p.title,company_name:p.company_name,cnpj:p.cnpj||null},lead_id:p.lead_id||null},r=>{
       p.contact_id=r.contact_id;
       enpDesenharLista();
       dealNotice(r.created?'Pessoa salva no CRM. A equipe já pode ver.':'Esta pessoa já estava no CRM. Completamos o cadastro.');

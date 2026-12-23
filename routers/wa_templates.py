@@ -203,10 +203,12 @@ def enviar_para_aprovacao(request: Request, template_id: int, db: Session = Depe
     ok, resposta = modelos.enviar_para_aprovacao(cred, waba, modelo)
     modelo = _modelo(db, membro, template_id, travar=True)
     if not ok:
-        if modelo.status == modelos.ENVIANDO:
+        # Sem resposta, a Meta pode ter recebido: fica "enviando" até atualizar a lista.
+        if resposta != modelos.SEM_RESPOSTA and modelo.status == modelos.ENVIANDO:
             modelo.status = anterior
         db.commit()
-        raise HTTPException(status_code=502, detail=resposta)
+        raise HTTPException(status_code=502, detail=(
+            modelos.ENVIO_SEM_RESPOSTA if resposta == modelos.SEM_RESPOSTA else resposta))
     modelo.meta_id = modelo.meta_id or str(resposta.get("id") or "")[:60] or None
     if modelo.status == modelos.ENVIANDO:
         modelo.status = modelos._situacao(resposta.get("status"))
@@ -356,10 +358,10 @@ def enviar_modelo(request: Request, conversa_id: int, body: Envio,
     envio = client.send_template(conversa.phone_e164, nome, cred=cred, idioma=idioma,
                                  componentes=componentes)
     if envio.sem_resposta:
-        # A mensagem fica como "enviando": ela segura a trava contra um segundo envio pago.
-        raise HTTPException(status_code=504, detail=(
-            "A Meta não confirmou o envio. Ele pode ter saído, então não repita agora: "
-            "confira no celular se a mensagem chegou."))
+        # A mensagem fica como "enviando": ela segura um segundo envio pago, daqui ou da ficha.
+        states.register_outbound(db, conversa, texto)
+        db.commit()
+        raise HTTPException(status_code=504, detail=client.AVISO_SEM_RESPOSTA)
     if not envio.ok:
         db.query(WaMessage).filter(WaMessage.id == mensagem_id).delete()
         db.commit()

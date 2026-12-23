@@ -10,7 +10,9 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from models.database import Deal, Lead, Member, Org, Product, Quote, QuoteItem, get_db, utcnow
-from routers.deals import VALOR_MAXIMO, membro_atual, travar_organizacao, utc_na_saida
+from routers.deals import (
+    VALOR_MAXIMO, _contato_na_saida, membro_atual, travar_organizacao, utc_na_saida,
+)
 from services.busca import contem
 from services.contatos import opcional
 from services.entrada import sem_nulo
@@ -170,7 +172,6 @@ def _resumo(o: Quote, pode_editar: bool) -> dict:
 
 
 def _completo(db: Session, o: Quote, membro: Member) -> dict:
-    contato = o.deal.contact
     pode_editar = pode_mexer(db, membro, "deals.edit", o.deal.owner_id)
     return {
         **_resumo(o, pode_editar),
@@ -182,8 +183,7 @@ def _completo(db: Session, o: Quote, membro: Member) -> dict:
         "answer_note": o.answer_note, "expired": vencido(o),
         "notes": o.notes,
         "seller": db.query(Org.name).filter(Org.id == membro.org_id).scalar(),
-        "contact": {"name": contato.name, "email": contato.email,
-                    "phone": contato.phone_e164} if contato else None,
+        "contact": _contato_na_saida(db, membro, o.deal.contact),
         "items": [{
             "product_id": i.product_id, "description": i.description, "unit": i.unit,
             "quantity": numero_curto(i.quantity), "unit_cents": i.unit_cents,

@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v21.0")
 TIMEOUT = 20
+AVISO_SEM_RESPOSTA = ("A Meta não confirmou o envio. Ele pode ter saído, então não repita agora: "
+                      "confira no celular se a mensagem chegou.")
 
 
 def _cred(cred: Optional[Credenciais]) -> Credenciais:
@@ -123,7 +125,7 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
         # volta no `SendResult`, que a tela mostra para o dono da conta: ele já
         # conhece o número, é o lead dele.
         codigo = f"HTTP {resp.status_code}"
-        detalhe = codigo
+        detalhe, erro = codigo, None
         try:
             erro = (resp.json() or {}).get("error", {})
             if erro.get("code") is not None:
@@ -132,7 +134,9 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
         except Exception:
             pass
         logger.warning("Meta recusou o envio (código %s).", codigo)
-        return SendResult(False, error=detalhe or "Envio recusado pela Meta.")
+        # Queda no meio do caminho, sem um erro da própria Meta, não diz se a mensagem saiu.
+        return SendResult(False, error=detalhe or "Envio recusado pela Meta.",
+                          sem_resposta=resp.status_code >= 500 and not erro)
 
     try:
         dados = resp.json()
