@@ -15,7 +15,7 @@ from tests.test_api import clean_db, _Session  # noqa: F401
 
 from models.database import (
     AI_ACTIVE, AI_PAUSED, HUMAN_HANDOFF, STOPPED,
-    Conversation, Lead, RELATIONSHIP_BLOCKED, RELATIONSHIP_CUSTOMER,
+    Conversation, Lead, RELATIONSHIP_BLOCKED, RELATIONSHIP_CUSTOMER, RELATIONSHIP_LEAD,
     RELATIONSHIP_DO_NOT_CONTACT, utcnow,
 )
 from services.people import optout
@@ -545,3 +545,36 @@ def test_token_de_verificacao_confere(monkeypatch):
     assert webhook.check_verify_token("abre-te-sesamo") is True
     assert webhook.check_verify_token("outro") is False
     assert webhook.check_verify_token(None) is False
+
+
+# ── Recusa registrada no CRM ─────────────────────────────────────────────────
+@pytest.mark.parametrize("recusa", ["pessoa", "canal"])
+def test_quem_recusou_no_crm_nao_recebe_primeiro_contato(db, recusa):
+    from models.database import Contact, ContactConsent, Org
+    lead = db.query(Lead).first() or Lead(domain="recusa.test", raw_input_domain="recusa.test",
+                                          user_id="u1", status="success")
+    db.add_all([lead, Org(id="org-recusa", name="Equipe")])
+    db.flush()
+    lead.org_id, lead.relationship = "org-recusa", RELATIONSHIP_LEAD
+    pessoa = Contact(org_id="org-recusa", owner_id="u1", name="Ana", phone_e164=TELEFONE)
+    db.add(pessoa)
+    db.commit()
+    assert gate.can_start(db, lead, TELEFONE, None, agora=COMERCIAL).allowed is True
+    if recusa == "pessoa":
+        pessoa.opted_out_at = COMERCIAL
+    else:
+        db.add(ContactConsent(org_id="org-recusa", contact_id=pessoa.id, channel="whatsapp",
+                              status="out"))
+    db.commit()
+    assert gate.can_start(db, lead, TELEFONE, None, agora=COMERCIAL).reason == gate.DENY_OPTED_OUT
+
+
+def test_exigir_aceite_barra_o_convite_mas_nao_a_resposta(db):
+    from models.database import Contact, Org
+    from services.consentimentos import telefone_recusado
+    db.add(Org(id="org-aceite", name="Equipe",
+               settings={"privacy": {"require_consent": {"whatsapp": True}}}))
+    db.add(Contact(org_id="org-aceite", owner_id="u1", name="Ana", phone_e164=TELEFONE))
+    db.commit()
+    assert telefone_recusado(db, "org-aceite", TELEFONE, respondendo=False) is True
+    assert telefone_recusado(db, "org-aceite", TELEFONE, respondendo=True) is False

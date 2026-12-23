@@ -1,11 +1,11 @@
-"""Etiquetas da organização: nome comparável, contagem de uso e aplicação em negócios e pessoas."""
+"""Etiquetas da organização: nome comparável, contagem de uso e aplicação nos registros."""
 from typing import Iterable, List
 
 from fastapi import HTTPException
 from sqlalchemy import Table, func
 from sqlalchemy.orm import Session
 
-from models.database import Tag, contact_tags, conversation_tags, deal_tags
+from models.database import Tag, contact_tags, conversation_tags, deal_tags, lead_tags
 from services.contatos import nome_comparavel
 
 TAMANHO_MAXIMO = 40
@@ -35,10 +35,11 @@ def exigir_etiquetas(db: Session, org_id: str, ids: Iterable[int]) -> List[int]:
     return achadas
 
 
-# ── Ligação com negócios e pessoas ───────────────────────────────────────────
+# ── Ligação com negócios, pessoas, conversas e empresas ──────────────────────
 def _dono(ligacao: Table):
     return {deal_tags: ligacao.c.get("deal_id"), contact_tags: ligacao.c.get("contact_id"),
-            conversation_tags: ligacao.c.get("conversation_id")}[ligacao]
+            conversation_tags: ligacao.c.get("conversation_id"),
+            lead_tags: ligacao.c.get("lead_id")}[ligacao]
 
 
 def ligar(db: Session, ligacao: Table, ids: List[int], etiquetas: List[int]) -> None:
@@ -67,6 +68,6 @@ def contar_uso(db: Session, ligacao: Table, etiquetas: List[int]) -> dict:
 
 
 def excluir_etiqueta(db: Session, etiqueta: Tag) -> None:
-    for ligacao in (deal_tags, contact_tags, conversation_tags):
+    for ligacao in (deal_tags, contact_tags, conversation_tags, lead_tags):
         db.execute(ligacao.delete().where(ligacao.c.tag_id == etiqueta.id))
     db.delete(etiqueta)

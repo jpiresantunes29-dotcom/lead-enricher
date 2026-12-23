@@ -146,7 +146,7 @@ def _repetido(db: Session, formulario: LeadForm, dados: dict) -> bool:
 def receber(db: Session, formulario: LeadForm, dados: dict, utm: dict) -> None:
     """Grava o envio, cria o que o formulário manda criar, avisa e faz o commit."""
     # Enfileira envios iguais e aceites da mesma organização.
-    db.query(Org.id).filter(Org.id == formulario.org_id).with_for_update().one()
+    db.query(Org.id).filter(Org.id == formulario.org_id).with_for_update(key_share=True).one()
     if _repetido(db, formulario, dados):
         db.commit()
         return

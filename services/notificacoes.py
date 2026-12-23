@@ -1,13 +1,16 @@
 """Avisos para as pessoas da equipe."""
 import logging
 import re
+from collections import defaultdict
 from datetime import timedelta
 from typing import Optional
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
 
-from models.database import Activity, Deal, Member, Notification, utcnow
+from models.database import (
+    Activity, Deal, Member, Notification, activity_participants, utcnow,
+)
 from services import push
 
 logger = logging.getLogger(__name__)
@@ -23,6 +26,9 @@ TIPOS = {
     "booking_cancelled": ("Agendamento cancelado", "Um agendamento foi cancelado"),
     "lead_new": ("Novo lead pelo formulário", "Chegou um novo lead"),
     "conversation_assigned": ("Conversa passada para você", "Você recebeu uma conversa"),
+    "email_reply": ("Resposta de e-mail", "Você recebeu um e-mail"),
+    "task_assigned": ("Atividade passada para você", "Você recebeu uma atividade"),
+    "company_assigned": ("Empresa passada para você", "Você recebeu uma empresa"),
     "task_due": ("Tarefa vencendo", "Você tem uma tarefa vencendo"),
 }
 TITULO_GENERICO = "Você tem um novo aviso"
@@ -121,20 +127,28 @@ def avisar_tarefas_vencendo(db: Session, limite: int = 200) -> int:
     )
     if not linhas:
         return 0
-    ja_avisadas = {link for (link,) in db.query(Notification.link).filter(
+    ativos = {m.user_id: m.org_id for m in db.query(Member).filter(Member.active.is_(True))}
+    juntos = defaultdict(set)
+    for tarefa_id, pessoa in db.execute(select(activity_participants).where(
+            activity_participants.c.activity_id.in_([t.id for t, _, _ in linhas]))):
+        juntos[tarefa_id].add(pessoa)
+    ja_avisadas = {(pessoa, link) for pessoa, link in db.query(
+            Notification.user_id, Notification.link).filter(
         Notification.kind == "task_due",
-        Notification.user_id.in_({m.user_id for _, m, _ in linhas}),
         Notification.created_at >= agora - timedelta(days=4))}
     criados = 0
     for tarefa, membro, negocio in linhas:
         destino = f"negocio-{tarefa.deal_id}" if tarefa.deal_id else "followups"
         # O prazo entra na chave: tarefa remarcada avisa de novo.
         chave = f"{destino}~{tarefa.id}-{tarefa.due_at:%Y%m%d%H%M}"
-        if chave in ja_avisadas:
-            continue
-        avisar(db, membro.org_id, membro.user_id, "task_due",
-               f"Tarefa vencendo: {negocio}" if negocio else "Você tem uma tarefa vencendo", chave)
-        criados += 1
+        colegas = {p for p in juntos[tarefa.id] if ativos.get(p) == membro.org_id}
+        for pessoa in sorted({membro.user_id, *colegas}):
+            if (pessoa, chave) in ja_avisadas:
+                continue
+            avisar(db, membro.org_id, pessoa, "task_due",
+                   f"Tarefa vencendo: {negocio}" if negocio else "Você tem uma tarefa vencendo",
+                   chave)
+            criados += 1
         if criados >= limite:
             break
     db.commit()

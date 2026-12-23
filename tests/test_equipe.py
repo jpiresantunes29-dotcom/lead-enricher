@@ -395,9 +395,9 @@ def test_conta_e_transfere_os_abertos_com_historico_e_tarefas(como, db):
     aberto, ganho, da_ana = _carteira_da_bia(como, db)
     ana = como(ANA)
     assert _ok(ana.get(f"/api/team/members/{BIA}/portfolio")) == {
-        "open_deals": 1, "closed_deals": 1, "contacts": 1}
+        "open_deals": 1, "closed_deals": 1, "companies": 0, "contacts": 1}
     assert _ok(ana.post(f"/api/team/members/{BIA}/transfer", json={"to_user_id": CAIO})) == {
-        "deals": 1, "contacts": 1, "tasks": 1}
+        "deals": 1, "companies": 0, "contacts": 1, "tasks": 1}
     db.expire_all()
     assert [db.get(Deal, i).owner_id for i in (aberto, ganho, da_ana)] == [CAIO, BIA, ANA]
     assert db.query(Contact).one().owner_id == CAIO
@@ -409,7 +409,7 @@ def test_conta_e_transfere_os_abertos_com_historico_e_tarefas(como, db):
         "task": CAIO, "note": BIA}
     # Repetir não transfere nem registra de novo.
     assert _ok(ana.post(f"/api/team/members/{BIA}/transfer", json={"to_user_id": CAIO})) == {
-        "deals": 0, "contacts": 0, "tasks": 0}
+        "deals": 0, "companies": 0, "contacts": 0, "tasks": 0}
 
 
 def test_desativa_passando_a_carteira_inteira(como, db):

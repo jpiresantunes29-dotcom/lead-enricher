@@ -6,12 +6,15 @@ from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models.database import Member, Tag, contact_tags, conversation_tags, deal_tags, get_db
+from models.database import (
+    Member, Tag, contact_tags, conversation_tags, deal_tags, get_db, lead_tags,
+)
 from routers.deals import membro_atual, travar_organizacao
 from services.entrada import texto
 from services.etiquetas import (
     LIMITE_DE_ETIQUETAS, TAMANHO_MAXIMO, chave_da_etiqueta, contar_uso, excluir_etiqueta, resumo,
 )
+from services.permissoes import pode
 
 router = APIRouter(prefix="/api/tags", tags=["tags"])
 
@@ -41,7 +44,7 @@ class TagUpdate(BaseModel):
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
 def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+    if not pode(membro, "crm.manage"):
         raise HTTPException(status_code=403, detail="Só um administrador pode mudar as etiquetas.")
 
 
@@ -61,10 +64,10 @@ def _gravar(db: Session) -> None:
         raise HTTPException(status_code=409, detail=REPETIDA)
 
 
-def _em_uso(negocios: int, pessoas: int, conversas: int) -> str:
+def _em_uso(negocios: int, pessoas: int, conversas: int, empresas: int) -> str:
     partes = [f"{n} {um if n == 1 else varios}" for n, um, varios in (
-        (negocios, "negócio", "negócios"), (pessoas, "pessoa", "pessoas"),
-        (conversas, "conversa", "conversas")) if n]
+        (negocios, "negócio", "negócios"), (empresas, "empresa", "empresas"),
+        (pessoas, "pessoa", "pessoas"), (conversas, "conversa", "conversas")) if n]
     return " e ".join(partes)
 
 
@@ -73,10 +76,12 @@ def _em_uso(negocios: int, pessoas: int, conversas: int) -> str:
 def listar(db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
     etiquetas = db.query(Tag).filter(Tag.org_id == membro.org_id).order_by(Tag.key).all()
     ids = [t.id for t in etiquetas]
-    negocios, pessoas = (contar_uso(db, ligacao, ids) for ligacao in (deal_tags, contact_tags))
+    negocios, pessoas, empresas = (
+        contar_uso(db, ligacao, ids) for ligacao in (deal_tags, contact_tags, lead_tags))
     return {"tags": [{**resumo(t), "deals": negocios.get(t.id, 0),
-                      "contacts": pessoas.get(t.id, 0)} for t in etiquetas],
-            "can_manage": membro.role == "admin"}
+                      "contacts": pessoas.get(t.id, 0),
+                      "companies": empresas.get(t.id, 0)} for t in etiquetas],
+            "can_manage": pode(membro, "crm.manage")}
 
 
 @router.post("", status_code=201)
@@ -114,7 +119,7 @@ def excluir(tag_id: int, confirm: bool = Query(False), db: Session = Depends(get
     _so_admin(membro)
     etiqueta = _etiqueta(db, membro, tag_id)
     uso = _em_uso(*(contar_uso(db, ligacao, [tag_id]).get(tag_id, 0)
-                    for ligacao in (deal_tags, contact_tags, conversation_tags)))
+                    for ligacao in (deal_tags, contact_tags, conversation_tags, lead_tags)))
     if uso and not confirm:
         raise HTTPException(status_code=409, detail=f"Esta etiqueta está em {uso}.")
     excluir_etiqueta(db, etiqueta)

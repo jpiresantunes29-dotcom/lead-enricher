@@ -23,8 +23,9 @@ from models.database import (
 from services import crypto
 from services._utils import host_matches, normalize_domain, registrable_domain
 from services.crm import leitura
-from services.empresas import visiveis
+from services.empresas import dono as dono_da_empresa, visiveis
 from services.equipe import membros_da_organizacao, nome_do_membro
+from services.permissoes import pode_mexer
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,7 @@ def _nomes(membros: list[Member]) -> dict:
 
 def na_base(db: Session, membro: Member, lead: Lead, alvo: dict, nomes: dict) -> list[dict]:
     org = membro.org_id
-    linhas = (db.query(Lead.id, Lead.user_id, Lead.company_name, Lead.domain, Lead.website,
+    linhas = (db.query(Lead.id, dono_da_empresa().label("dono"), Lead.company_name, Lead.domain, Lead.website,
                        Lead.relationship, Lead.cells)
               .filter(visiveis(membro.user_id),
                       or_(Lead.status.notin_(HIDDEN_LEAD_STATUSES), Lead.id == lead.id))
@@ -176,6 +177,9 @@ def na_base(db: Session, membro: Member, lead: Lead, alvo: dict, nomes: dict) ->
             chave = contato_por_id[n.contact_id].lead_id
         grupos.get(chave, avulso)["negocios"].append(n)
 
+    def ve(entidade, registro):
+        return pode_mexer(db, membro, f"{entidade}.view", registro.owner_id)
+
     def montar(nome, combinou, grupo, dono_da_ficha, relacao):
         ganho = next((n for n in grupo["negocios"] if n.status == "won"), None)
         aberto = next((n for n in grupo["negocios"] if n.status == "open"), None)
@@ -195,19 +199,21 @@ def na_base(db: Session, membro: Member, lead: Lead, alvo: dict, nomes: dict) ->
                 else grupo["negocios"][0].owner_id if grupo["negocios"] else dono_da_ficha)
         negocio = ganho or aberto
         return _resultado("base", "Base da equipe", situacao, combinou, nomes.get(dono), nome,
-                          f"#negocio-{negocio.id}" if negocio else None)
+                          f"#negocio-{negocio.id}" if negocio and ve("deals", negocio) else None)
 
     saida = []
     for ident, (linha, combinou) in empresas.items():
         grupo = grupos[ident]
         # A própria ficha, sem nada ligado a ela, não diz que a empresa é de alguém.
-        if (ident == lead.id and linha.user_id == membro.user_id and not grupo["negocios"]
+        if (ident == lead.id and linha.dono == membro.user_id and not grupo["negocios"]
                 and not grupo["contatos"] and linha.relationship != RELATIONSHIP_CUSTOMER):
             continue
         saida.append(montar(linha.company_name or linha.domain, combinou, grupo,
-                            linha.user_id, linha.relationship))
+                            linha.dono, linha.relationship))
     if avulso["contatos"] or avulso["negocios"]:
-        nome = (avulso["contatos"][0].name if avulso["contatos"] else avulso["negocios"][0].title)
+        # Que a empresa já tem alguém, todos podem saber; quem é a pessoa, só quem a enxerga.
+        nome = next((c.name for c in avulso["contatos"] if ve("contacts", c)), None) or next(
+            (n.title for n in avulso["negocios"] if ve("deals", n)), "Cadastro de um colega")
         saida.append(montar(nome, ("site", "certeza"), avulso, None, None))
     return saida
 

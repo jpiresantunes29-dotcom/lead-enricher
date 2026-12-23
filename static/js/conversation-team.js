@@ -31,12 +31,13 @@ function conversationTeamQuery(busca){
   if(_ctFiltro.etiqueta)p.set('etiqueta',_ctFiltro.etiqueta);
   if(_ctFiltro.ordem!=='recentes')p.set('ordem',_ctFiltro.ordem);
   if(busca&&busca.trim())p.set('q',busca.trim().slice(0,100));
+  attendanceQuery(p);
   const s=p.toString();
   return s?'?'+s:'';
 }
 
 function conversationTeamHasFilter(){
-  return _ctFiltro.mostrar!=='todas'||!!_ctFiltro.etiqueta;
+  return _ctFiltro.mostrar!=='todas'||!!_ctFiltro.etiqueta||attendanceHasFilter();
 }
 
 async function conversationTeamFilters(el){
@@ -45,10 +46,10 @@ async function conversationTeamFilters(el){
     const op=(lista,atual)=>lista.map(([v,t])=>`<option value="${v}"${String(v)===atual?' selected':''}>${esc(t)}</option>`).join('');
     _ctPor(el,`<label>Mostrar<select onchange="conversationTeamFilter('mostrar',this.value)">${op(_CT_MOSTRAR,_ctFiltro.mostrar)}</select></label>
       <label>Etiqueta<select onchange="conversationTeamFilter('etiqueta',this.value)">${op([['','Todas'],...(_ctTags||[]).map(t=>[t.id,t.name])],_ctFiltro.etiqueta)}</select></label>
-      <label class="ct-larga">Ordem<select onchange="conversationTeamFilter('ordem',this.value)">${op([['recentes','Mais recentes'],['espera','Esperando há mais tempo']],_ctFiltro.ordem)}</select></label>`);
+      <label class="ct-larga">Ordem<select onchange="conversationTeamFilter('ordem',this.value)">${op([['recentes','Mais recentes'],['espera','Esperando há mais tempo'],['prioridade','Prioridade primeiro']],_ctFiltro.ordem)}</select></label>${attendanceFilterFields()}`);
   };
   desenhar();
-  await _ctCarregarTags();
+  await Promise.all([_ctCarregarTags(),loadAttendanceChoices()]);
   desenhar();
 }
 
@@ -65,6 +66,8 @@ function conversationTeamMarks(c){
   else if(c.responsavel)marcas.push(`<span class="ct-marca">Com ${esc(c.responsavel)}</span>`);
   if(c.adiada_ate)marcas.push(`<span class="ct-marca">Adiada até ${esc(_ctData(c.adiada_ate))}</span>`);
   (c.etiquetas||[]).forEach(t=>marcas.push(`<span class="ct-marca cor-${esc(t.color)}">${esc(t.name)}</span>`));
+  const fila=attendanceMark(c);
+  if(fila)marcas.push(fila);
   return marcas.length?`<span class="ct-marcas">${marcas.join('')}</span>`:'';
 }
 
@@ -128,8 +131,7 @@ function conversationTeamPanel(el){
     q('.ct-quem').onclick=e=>{
       const botao=e.target.closest('button');
       if(!botao)return;
-      const sel=el.querySelector('.ct-destino');
-      _ctAcao(el,'/assignee','PUT',{user_id:botao.dataset.devolver?null:(sel.value||null)});
+      conversationRoute(botao.dataset.rota,el);
     };
   }
   _ctAtualizar(el);
@@ -177,18 +179,7 @@ function _ctDesenhar(el,d){
   q('.ct-corpo').hidden=false;
   q('.ct-repetir').hidden=true;
 
-  const atual=d.assignee?d.assignee.id:'';
-  const colegas=[...d.members];
-  if(d.assignee&&!colegas.some(m=>m.id===atual))colegas.push(d.assignee);
-  _ctPor(q('.ct-quem'),d.is_owner
-    ?(colegas.length
-      ?`<label class="ct-campo">Quem atende<select class="ct-destino">
-          <option value="">Eu (dono do número)</option>
-          ${colegas.map(m=>`<option value="${esc(m.id)}"${m.id===atual?' selected':''}>${esc(m.name)}</option>`).join('')}
-        </select></label><button type="button" class="cv-btn">Transferir</button>`
-      :'<p class="ct-nada">Não há colegas ativos para transferir.</p>')
-    :`<p>Conversa do número de <strong>${esc(d.owner.name)}</strong>, transferida para você.</p>
-      <button type="button" class="cv-btn" data-devolver="1">Devolver ao dono</button>`);
+  _ctPor(q('.ct-quem'),conversationRouting(d));
 
   q('.ct-prio').checked=d.priority;
   const adiada=q('.ct-adiada');

@@ -53,8 +53,8 @@ class Credenciais:
     app_secret: str = ""
     verify_token: str = ""
     #: Conta do WhatsApp Business a que o número pertence. Não é usado para
-    #: enviar — só para listar os templates aprovados, que é uma consulta do
-    #: WABA e não do número.
+    #: enviar — só para cuidar dos modelos oficiais, que são do WABA e não do
+    #: número.
     waba_id: str = ""
     origem: str = ORIGEM_AMBIENTE
     #: Preenchido quando a conexão existe mas não serve (segredo ilegível).
@@ -86,6 +86,7 @@ def do_ambiente() -> Credenciais:
         template_language=(os.getenv("WHATSAPP_TEMPLATE_LANG") or "pt_BR").strip(),
         app_secret=(os.getenv("WHATSAPP_APP_SECRET") or "").strip(),
         verify_token=(os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip(),
+        waba_id=(os.getenv("WHATSAPP_WABA_ID") or "").strip(),
         origem=ORIGEM_AMBIENTE,
     )
 

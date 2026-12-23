@@ -20,7 +20,7 @@ async function loadMyWork(silencioso=false){
   }
   _agCarregarDisponiveis();
   try{
-    const d=await funnelApi('/api/my-work'+(_mwDia?'?day='+encodeURIComponent(_mwDia):''));
+    const [d]=await Promise.all([funnelApi('/api/my-work'+(_mwDia?'?day='+encodeURIComponent(_mwDia):'')),loadChoices(true)]);
     if(carga===_atvCarga)renderMyWork(d);
   }catch(e){
     if(carga!==_atvCarga||e.message==='not_authenticated')return;

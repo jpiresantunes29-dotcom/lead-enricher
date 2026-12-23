@@ -22,7 +22,7 @@ from typing import List, Optional
 import phonenumbers
 from sqlalchemy.orm import Session
 
-from models.database import Company, Person
+from models.database import Company, Member, Person
 from services._utils import normalize_domain, tld_to_region, linkedin_ref
 from services.email_verifier import has_mx, smtp_probe_available, verify_emails_effective
 from services.providers import cnpj_receita, premium_find_contacts
@@ -418,11 +418,27 @@ def _resolve_phones(db: Session, person: Person, company: Optional[Company]) -> 
     return out
 
 
+def _consultar_lusha(db: Session, membro: Optional[Member], api_key: str, **pessoa) -> Optional[dict]:
+    from services.providers import lusha
+
+    if membro is None:
+        return lusha.find_contacts(api_key=api_key, **pessoa)
+    from services.creditos import Recusa
+    from services.people import pagos
+
+    try:
+        return pagos.procurar(db, membro, api_key, **pessoa)
+    except Recusa as e:
+        logger.info("Lusha não consultada: %s", e.mensagem)
+        return None
+
+
 # ── Ponto de entrada ─────────────────────────────────────────────────────────
 
 def reveal(db: Session, person: Person, company: Optional[Company] = None,
            kind: str = "both", budget_seconds: float = 12.0,
-           lusha_api_key: Optional[str] = None, pagos: Optional[dict] = None) -> dict:
+           lusha_api_key: Optional[str] = None, pagos: Optional[dict] = None,
+           membro: Optional[Member] = None) -> dict:
     """
     Revela contatos da pessoa. Devolve:
       {emails, phones, chain, from_cache, blocked, found_email, found_phone}
@@ -430,9 +446,10 @@ def reveal(db: Session, person: Person, company: Optional[Company] = None,
     `lusha_api_key` é a chave da conta Lusha DO USUÁRIO (modelo BYOA), já
     decifrada. Nula é o estado normal: sem ela a revelação roda inteira no
     caminho gratuito, sem nenhuma chamada paga. `pagos` é o que esta mesma
-    pessoa já pagou para ver: não se cobra de novo.
+    pessoa já pagou para ver: não se cobra de novo. Com `membro`, a consulta ao
+    Lusha passa pelo extrato de créditos, com o limite e a trava dele.
 
-    Não commita e não cobra crédito — quem chama (router) decide isso.
+    Só a reserva do crédito faz commit; o resto é de quem chama (router).
     """
     started = time.monotonic()
     chain: List[str] = []
@@ -472,19 +489,16 @@ def reveal(db: Session, person: Person, company: Optional[Company] = None,
 
     # 5. Lusha com a chave do próprio usuário (BYOA), só se ele conectou.
     #
-    # Sempre depois do gratuito: a Lusha cobra no mínimo 1 crédito por chamada
-    # MESMO quando não acha ninguém, então consultá-la para um contato que o
-    # padrão de domínio já resolveu é dinheiro do usuário queimado à toa.
+    # Sempre depois do gratuito: consultá-la para um contato que o padrão de
+    # domínio já resolveu é dinheiro do usuário queimado à toa.
     if lusha_api_key and (not repo.best_email(person) or not repo.best_phone(person)):
-        from services.providers import lusha as lusha_provider
-
-        achado = lusha_provider.find_contacts(
+        achado = _consultar_lusha(
+            db, membro, lusha_api_key,
             full_name=person.full_name,
             domain=domain,
             company_name=person.company_name_raw,
             linkedin_url=(f"https://www.linkedin.com/in/{person.linkedin_slug}"
                           if person.linkedin_slug else None),
-            api_key=lusha_api_key,
         )
         if achado:
             chain.append("lusha")

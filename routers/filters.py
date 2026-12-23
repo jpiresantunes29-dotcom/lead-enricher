@@ -1,5 +1,5 @@
-"""Filtros avançados: campos disponíveis e filtros salvos de negócios e pessoas."""
-from typing import Annotated, Optional
+"""Filtros avançados: campos disponíveis e filtros salvos, inclusive os da busca de empresas."""
+from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import AfterValidator, BaseModel, Field
@@ -11,16 +11,20 @@ from routers.deals import membro_atual, travar_organizacao, utc_na_saida
 from services.entrada import texto
 from services.equipe import membros_da_organizacao, nome_do_membro
 from services.filtros import (
-    MAX_CONDICOES, MAX_DIAS, MAX_GRUPOS, OPERADORES, Definicao, Entidade, FiltroInvalido,
-    campos_da_entidade, conferir, filtro_visivel,
+    MAX_CONDICOES, MAX_DIAS, MAX_GRUPOS, OPERADORES, Entidade, FiltroInvalido,
+    campos_da_entidade, conferir, filtro_visivel, ler_busca, ler_definicao,
 )
 
 router = APIRouter(prefix="/api/filters", tags=["filters"])
 
 LIMITE_POR_PESSOA = 100
+#: A busca da base nacional só guarda os filtros dela: não tem campos nem condições.
+BUSCA = "search"
 
 #: Em data, "é igual a" soa estranho.
 _NA_DATA = {"eq": "é no dia", "neq": "não é no dia"}
+#: No campo de várias opções, a comparação é com cada uma das marcadas.
+_NAS_VARIAS = {"eq": "tem marcada", "neq": "não tem marcada"}
 
 
 # ── Entrada ──────────────────────────────────────────────────────────────────
@@ -28,16 +32,19 @@ Nome = Annotated[str, Field(max_length=80), AfterValidator(texto)]
 FilterId = Annotated[int, Path(ge=1, le=2 ** 31 - 1)]
 
 
+Salvavel = Union[Entidade, Literal["search"]]
+
+
 class FilterCreate(BaseModel):
-    entity: Entidade
+    entity: Salvavel
     name: Nome
-    definition: Definicao
+    definition: Any
     shared: bool = False
 
 
 class FilterUpdate(BaseModel):
     name: Optional[Nome] = None
-    definition: Optional[Definicao] = None
+    definition: Any = None
     shared: Optional[bool] = None
 
 
@@ -54,14 +61,18 @@ def _para_editar(db: Session, membro: Member, filter_id: int) -> SavedFilter:
     return salvo
 
 
-def _exigir_valida(db: Session, membro: Member, entidade: str, definicao: Definicao) -> None:
+def _definicao_valida(db: Session, membro: Member, entidade: str, dados: Any) -> dict:
     """Ao salvar, item excluído também é recusado: a pessoa está na tela para corrigir."""
     try:
+        if entidade == BUSCA:
+            return ler_busca(dados)
+        definicao = ler_definicao(dados if isinstance(dados, dict) else {})
         avisos = conferir(entidade, definicao, membro, db)
     except FiltroInvalido as e:
         raise HTTPException(status_code=422, detail=str(e))
     if avisos:
         raise HTTPException(status_code=422, detail=avisos[0])
+    return definicao.model_dump()
 
 
 def _exigir_nome_livre(db: Session, org_id: str, user_id: str, entidade: str, nome: str,
@@ -76,7 +87,13 @@ def _exigir_nome_livre(db: Session, org_id: str, user_id: str, entidade: str, no
 
 
 # ── Saída ────────────────────────────────────────────────────────────────────
+def _campos(entidade: str, membro: Member, db: Session) -> dict:
+    return {} if entidade == BUSCA else campos_da_entidade(entidade, membro, db)
+
+
 def _avisos(f: SavedFilter, campos: dict, membro: Member, db: Session) -> list[str]:
+    if f.entity == BUSCA:
+        return []
     try:
         return conferir(f.entity, f.definition, membro, db, campos)
     except FiltroInvalido as e:
@@ -94,17 +111,17 @@ def _saida_de_um(db: Session, f: SavedFilter, membro: Member) -> dict:
     autor = db.query(Member).filter(
         Member.user_id == f.user_id, Member.org_id == membro.org_id).first()
     return _saida(f, membro, nome_do_membro(autor) if autor else "Sem nome",
-                  _avisos(f, campos_da_entidade(f.entity, membro, db), membro, db))
+                  _avisos(f, _campos(f.entity, membro, db), membro, db))
 
 
 # ── Rotas ────────────────────────────────────────────────────────────────────
 @router.get("/fields")
 def campos(entity: Entidade = Query(...), db: Session = Depends(get_db),
            membro: Member = Depends(membro_atual)):
-    def operador(tipo, op):
+    def operador(campo, op):
         rotulo, valores = OPERADORES[op]
-        return {"key": op, "label": _NA_DATA.get(op, rotulo) if tipo == "date" else rotulo,
-                "values": valores}
+        outros = _NA_DATA if campo.tipo == "date" else _NAS_VARIAS if campo.varias else {}
+        return {"key": op, "label": outros.get(op, rotulo), "values": valores}
 
     return {
         "entity": entity,
@@ -112,13 +129,13 @@ def campos(entity: Entidade = Query(...), db: Session = Depends(get_db),
         "fields": [{"key": c.chave, "label": c.rotulo, "type": c.tipo,
                     "custom": c.chave.startswith("custom:"), "options": c.opcoes,
                     "suggestions": c.sugestoes,
-                    "operators": [operador(c.tipo, op) for op in c.operadores]}
+                    "operators": [operador(c, op) for op in c.operadores]}
                    for c in campos_da_entidade(entity, membro, db).values()],
     }
 
 
 @router.get("")
-def listar(entity: Entidade = Query(...), db: Session = Depends(get_db),
+def listar(entity: Salvavel = Query(...), db: Session = Depends(get_db),
            membro: Member = Depends(membro_atual)):
     salvos = (db.query(SavedFilter)
               .filter(SavedFilter.org_id == membro.org_id, SavedFilter.entity == entity,
@@ -126,7 +143,7 @@ def listar(entity: Entidade = Query(...), db: Session = Depends(get_db),
               .order_by(func.lower(SavedFilter.name), SavedFilter.id).all())
     if not salvos:
         return {"filters": []}
-    disponiveis = campos_da_entidade(entity, membro, db)
+    disponiveis = _campos(entity, membro, db)
     nomes = {m.user_id: nome_do_membro(m)
              for m in membros_da_organizacao(db, membro.org_id, so_ativos=False)}
     return {"filters": [_saida(f, membro, nomes.get(f.user_id, "Sem nome"),
@@ -144,9 +161,9 @@ def criar(body: FilterCreate, db: Session = Depends(get_db),
         raise HTTPException(status_code=409, detail=(
             f"Você já tem {LIMITE_POR_PESSOA} filtros salvos. Exclua algum antes."))
     _exigir_nome_livre(db, membro.org_id, membro.user_id, body.entity, body.name)
-    _exigir_valida(db, membro, body.entity, body.definition)
+    definicao = _definicao_valida(db, membro, body.entity, body.definition)
     salvo = SavedFilter(org_id=membro.org_id, user_id=membro.user_id, entity=body.entity,
-                        name=body.name, definition=body.definition.model_dump(), shared=body.shared)
+                        name=body.name, definition=definicao, shared=body.shared)
     db.add(salvo)
     db.commit()
     return _saida_de_um(db, salvo, membro)
@@ -161,8 +178,7 @@ def editar(filter_id: FilterId, body: FilterUpdate, db: Session = Depends(get_db
         _exigir_nome_livre(db, membro.org_id, salvo.user_id, salvo.entity, body.name, salvo.id)
         salvo.name = body.name
     if body.definition is not None:
-        _exigir_valida(db, membro, salvo.entity, body.definition)
-        salvo.definition = body.definition.model_dump()
+        salvo.definition = _definicao_valida(db, membro, salvo.entity, body.definition)
     if body.shared is not None:
         salvo.shared = body.shared
     db.commit()

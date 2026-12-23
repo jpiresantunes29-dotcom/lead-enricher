@@ -159,7 +159,7 @@ def responder(request: Request, codigo: str, body: Resposta, db: Session = Depen
     if o is None:
         raise HTTPException(status_code=404, detail=_NAO_ACHOU)
     # Mesma ordem de travas do botão interno: organização, negócio, orçamento.
-    db.query(Org.id).filter(Org.id == o.org_id).with_for_update().one()
+    db.query(Org.id).filter(Org.id == o.org_id).with_for_update(key_share=True).one()
     negocio_id = o.deal_id
     negocio = db.query(Deal).filter(Deal.id == negocio_id).with_for_update().first()
     db.expire_all()

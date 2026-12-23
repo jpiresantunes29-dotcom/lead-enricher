@@ -4,7 +4,7 @@
 /* Fonte única do menu. Item: [rota, nome, ícone, id do contador]. */
 const AREAS=[
   {itens:[['inicio','Início','casa'],['chat','Assistente','brilho']]},
-  {id:'prospeccao',nome:'Prospecção',itens:[['','Buscar empresa','lupa']]},
+  {id:'prospeccao',nome:'Prospecção',itens:[['encontrar','Encontrar clientes','radar'],['','Buscar empresa','lupa']]},
   {id:'crm',nome:'CRM',itens:[['captacao','Leads','entrada'],['negocios','Negócios','funil'],['orcamentos','Orçamentos','documento'],['produtos','Produtos','caixa'],['empresas','Empresas','predio'],['contatos','Pessoas','pessoas']]},
   {id:'tarefas',nome:'Tarefas',itens:[['followups','Atividades','calendario','nav-today-count']]},
   {id:'comunicacao',nome:'Comunicação',itens:[['conversas','Conversas','balao','nav-wa-count'],['agendamento','Agendamento','relogio']]},
@@ -13,6 +13,7 @@ const AREAS=[
 const ICONES={
   documento:'<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
   caixa:'<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
+  radar:'<path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7.5a4.5 4.5 0 1 0 4.5 4.5"/><path d="M12 12l7-7"/>',
   alvo:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 12h0"/>',
   casa:'<path d="m3 11 9-8 9 8"/><path d="M5 9.5V21h14V9.5"/>',
   balao:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.7-5A8 8 0 1 1 21 12z"/>',

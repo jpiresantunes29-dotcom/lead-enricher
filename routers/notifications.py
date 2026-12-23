@@ -132,7 +132,7 @@ def ler_preferencias(membro: Member = Depends(membro_atual)):
 def salvar_preferencias(dados: Preferencias, db: Session = Depends(get_db),
                         membro: Member = Depends(membro_atual)):
     membro = (db.query(Member).filter(Member.user_id == membro.user_id)
-              .with_for_update().populate_existing().one())
+              .with_for_update(key_share=True).populate_existing().one())
     todas = dict(membro.preferences or {})
     avisos = dict(todas.get("notifications") or {})
     for kind, canais in dados.types.items():

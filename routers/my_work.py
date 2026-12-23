@@ -4,7 +4,7 @@ from typing import Annotated, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, Field
-from sqlalchemy import and_, case, exists, func, or_, select, true
+from sqlalchemy import and_, case, exists, false, func, or_, select, true
 from sqlalchemy.orm import (
     Query as Consulta, Session, contains_eager, defer, joinedload, selectinload,
 )
@@ -15,16 +15,17 @@ from models.database import (
     get_db, utcnow,
 )
 from models.schemas import ActivityOut
-from routers.activities import Instante, _get_user_activity, _item
+from routers.activities import Instante, _get_user_activity, itens_da_agenda
 from routers.cadence import dia_ou_hoje, itens_da_fila, limites_do_dia
 from routers.deals import (
     _encerrar, _etapa, _motivo, _registrar, membro_atual, travar_organizacao, utc_na_saida,
 )
-from services import cadence as cad
+from services import cadence as cad, participantes
 from services.activity_rules import LEGACY_DEAL_STAGES, apply_rules
 from services.atividades import sem_negocio_encerrado
 from services.cadastros import validar_opcao
-from services.empresas import empresa_visivel, visiveis
+from services.empresas import dono as dono_da_empresa, empresa_visivel, visiveis
+from services.permissoes import conferir, pode, pode_mudar_etapa
 from services.entrada import sem_nulo
 from services.equipe import membros_da_organizacao
 from services.notificacoes import avisar
@@ -41,11 +42,11 @@ LIMITE_DA_MUDANCA = 500
 
 # ── O dia ────────────────────────────────────────────────────────────────────
 def _pendentes(db: Session, membro: Member, fim) -> Consulta:
-    """O que a pessoa tem em aberto até o fim do dia, só da equipe em que ela está."""
+    """O que a pessoa cuida ou participa até o fim do dia, só da equipe em que ela está."""
     return (
         sem_negocio_encerrado(db.query(Activity))
         .outerjoin(Lead, Activity.lead_id == Lead.id)
-        .filter(Activity.user_id == membro.user_id, Activity.type != "note",
+        .filter(participantes.minhas(membro), Activity.type != "note",
                 Activity.completed_at.is_(None), Activity.due_at < fim,
                 or_(Activity.lead_id.is_(None), visiveis(membro.user_id)),
                 or_(Activity.deal_id.is_(None), Deal.org_id == membro.org_id)))
@@ -74,12 +75,14 @@ def _parados(db: Session, membro: Member) -> Optional[Consulta]:
               for i, dias in etapas)))
 
 
-def _tarefas_com_contato(db: Session, atividades: List[Activity], usuario: dict) -> List[dict]:
+def _tarefas_com_contato(db: Session, membro: Member, atividades: List[Activity],
+                         usuario: dict) -> List[dict]:
     """Tarefa de empresa leva junto quem procurar e os links de contato."""
     com_empresa = [(a, a.lead) for a in atividades if a.lead]
     fila = {i["activity"]["id"]: i for i in itens_da_fila(db, com_empresa, usuario)}
-    return [{**_item(a), "contato": fila[a.id]["contato"] if a.id in fila else None,
-             "acao": fila[a.id]["acao"] if a.id in fila else None} for a in atividades]
+    return [{**item, "contato": fila.get(item["id"], {}).get("contato"),
+             "acao": fila.get(item["id"], {}).get("acao")}
+            for item in itens_da_agenda(db, membro, atividades)]
 
 
 def _saida_da_reuniao(r: Booking, titulos: Dict[int, str]) -> dict:
@@ -129,7 +132,7 @@ def meu_trabalho(dia: Optional[str] = Query(None, alias="day", max_length=10),
                 selectinload(Lead.decision_makers), defer(Lead.dns_report), defer(Lead.cells)))
             .order_by(*ordem).limit(LIMITE_POR_LISTA).all())
 
-    tarefas = _tarefas_com_contato(db, listas["overdue"] + listas["today"], current_user)
+    tarefas = _tarefas_com_contato(db, membro, listas["overdue"] + listas["today"], current_user)
     contatos = listas["contacts_overdue"] + listas["contacts_today"]
     fila = itens_da_fila(db, [(a, a.lead) for a in contatos if a.lead], current_user)
     leads = {a.lead_id: a.lead for a in contatos}
@@ -226,8 +229,10 @@ def registrar_resultado(activity_id: int, body: Resultado, db: Session = Depends
                                completed_at=act.completed_at)
             db.add(ligacao)
         ligacao.outcome = body.outcome
-        criadas = apply_rules(lead, ligacao, meeting_at=body.meeting_at)
+        criadas = apply_rules(lead if pode_mudar_etapa(db, membro, lead) else None, ligacao,
+                              meeting_at=body.meeting_at)
         db.add_all(criadas)
+        participantes.levar_adiante(db, act, criadas)
     db.commit()
     return {"message": MENSAGENS.get(body.outcome, "Atividade concluída."),
             "created": [ActivityOut.model_validate(a) for a in criadas]}
@@ -252,8 +257,10 @@ def _sem_negocio(membro: Member):
 
 
 def _pode_levar(membro: Member):
-    """O negócio nasce com quem cadastrou a empresa; o dos outros, só o administrador cria."""
-    return true() if membro.role == "admin" else Lead.user_id == membro.user_id
+    """O negócio nasce com o responsável da empresa; o dos outros, só o administrador cria."""
+    if not pode(membro, "deals.create"):
+        return false()
+    return true() if membro.role == "admin" else dono_da_empresa() == membro.user_id
 
 
 def _antigas(db: Session, membro: Member, estagios=LEGACY_DEAL_STAGES) -> Consulta:
@@ -281,6 +288,7 @@ def levar_para_negocios(body: LevarParaNegocios, db: Session = Depends(get_db),
                 "with_deal": sum(_contar(db, membro, _com_negocio(membro)).values()),
                 "others": sum(fora.values()) - sum(contagens.values())}
 
+    conferir(membro, "deals.create")
     # A trava enfileira dois cliques: o segundo já enxerga os negócios do primeiro.
     travar_organizacao(db, membro)
     if body.stage_id is None:
@@ -289,7 +297,7 @@ def levar_para_negocios(body: LevarParaNegocios, db: Session = Depends(get_db),
     pendentes = _antigas(db, membro, body.include).filter(_sem_negocio(membro),
                                                           _pode_levar(membro))
     total = pendentes.count()
-    empresas = (pendentes.with_entities(Lead.id, Lead.user_id, Lead.stage, Lead.company_name,
+    empresas = (pendentes.with_entities(Lead.id, dono_da_empresa().label("dono"), Lead.stage, Lead.company_name,
                                         Lead.domain, Lead.raw_input_domain, Lead.created_at)
                 .order_by(Lead.id).limit(LIMITE_DA_MUDANCA).all())
     motivo = None
@@ -301,7 +309,7 @@ def levar_para_negocios(body: LevarParaNegocios, db: Session = Depends(get_db),
                    .filter(Activity.lead_id.in_([e.id for e in empresas]))
                    .group_by(Activity.lead_id).all()) if empresas else {}
     negocios = [Deal(org_id=membro.org_id, stage=etapa, lead_id=e.id, status="open",
-                     owner_id=e.user_id if e.user_id in ativos else membro.user_id,
+                     owner_id=e.dono if e.dono in ativos else membro.user_id,
                      title=(e.company_name or e.domain or e.raw_input_domain)[:200])
                 for e in empresas]
     db.add_all(negocios)
