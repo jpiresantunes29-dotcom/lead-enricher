@@ -30,7 +30,7 @@ from typing import List, Optional
 from bs4 import BeautifulSoup
 from sqlalchemy import String, and_, cast, func, literal, null, or_, select, union_all
 from sqlalchemy.engine import Row
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from models.database import (
@@ -717,9 +717,15 @@ def _partes(dados) -> dict:
     return achados
 
 
+def _gravavel(texto: str) -> str:
+    """Emoji escrito em duas metades volta a ser um; o que o banco não aceita sai."""
+    inteiro = texto.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return inteiro.replace("\0", "")
+
+
 def _enderecos(cabecalho) -> List[str]:
     validos = []
-    for _, bruto in getaddresses([str(v)[:10_000] for v in cabecalho or []])[:50]:
+    for _, bruto in getaddresses([_gravavel(str(v)[:10_000]) for v in cabecalho or []])[:50]:
         try:
             validos.append(validar_email(bruto[:255]))
         except ValueError:
@@ -750,12 +756,12 @@ def _ler_cabecalho(uid: int, bruto: bytes) -> Optional[Recebida]:
         data = utcnow()
     if not datetime(2000, 1, 1, tzinfo=UTC) <= data <= utcnow():
         data = utcnow()
-    proprio = _ID.search(str(m["Message-ID"] or ""))
-    citados = _ID.findall(str(m["References"] or "")[-8000:])[-20:]
-    citados += _ID.findall(str(m["In-Reply-To"] or "")[:2000])[:3]
+    proprio = _ID.search(_gravavel(str(m["Message-ID"] or "")))
+    citados = _ID.findall(_gravavel(str(m["References"] or "")[-8000:]))[-20:]
+    citados += _ID.findall(_gravavel(str(m["In-Reply-To"] or "")[:2000]))[:3]
     return Recebida(
         uid=uid, de=de[0], para=_enderecos((m.get_all("To") or []) + (m.get_all("Cc") or [])),
-        assunto=uma_linha(_decodificar(m["Subject"]))[:300], data=data,
+        assunto=uma_linha(_gravavel(_decodificar(m["Subject"])))[:300], data=data,
         message_id=proprio.group(0) if proprio else None, referencias=citados,
         automatica=str(m["Auto-Submitted"] or "no").strip().lower() != "no")
 
@@ -776,14 +782,14 @@ def texto_da_mensagem(bruto: bytes) -> str:
     conteudo = parte.get_payload(decode=True) or b""
     try:
         texto = conteudo.decode(parte.get_content_charset() or "utf-8", "replace")
-    except LookupError:
+    except (LookupError, UnicodeError):
         texto = conteudo.decode("latin-1")
     if parte.get_content_subtype() == "html":
         sopa = BeautifulSoup(texto, "html.parser")
         for solta in sopa(["script", "style", "head", "title"]):
             solta.decompose()
         texto = sopa.get_text("\n")
-    texto = "\n".join(linha.rstrip() for linha in texto.replace("\0", "").splitlines())
+    texto = "\n".join(linha.rstrip() for linha in _gravavel(texto).splitlines())
     return re.sub(r"\n{3,}", "\n\n", texto).strip()[:TAMANHO_DO_TEXTO]
 
 
@@ -918,7 +924,11 @@ def _ler(db: Session, conta: EmailAccount, acesso: Acesso, limite: float) -> tup
                 except Exception as erro:
                     logger.warning("E-mail ilegível (%s).", type(erro).__name__)
                     texto = ""
-                novas += _guardar(db, conta, r, pessoa, conversa, texto)
+                try:
+                    with db.begin_nested():
+                        novas += _guardar(db, conta, r, pessoa, conversa, texto)
+                except (SQLAlchemyError, UnicodeError) as erro:
+                    logger.warning("E-mail que o banco não aceitou (%s).", type(erro).__name__)
             conta.last_uid = ate
             db.commit()
     return novas, bool(uids)
