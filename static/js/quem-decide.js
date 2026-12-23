@@ -17,6 +17,9 @@ function _qdDesenhar(){
   const {el,dados,id}=_qd,d=currentLeadData||{};
   if(!dados||currentLeadId!==id||!el.isConnected)return;
   const p=dados.pessoa,s=dados.socio;
+  const zap=p&&_podeWhatsapp(p)?_waHref(p.phone):'';
+  // Com as abas, o WhatsApp fica no alto da ficha e não se repete aqui.
+  const noTopo=typeof companyWhatsapp==='function'&&companyWhatsapp(zap,p?.name);
   const geral=d.phone?`<p class="qd-geral">Telefone geral da empresa: <a href="${esc(_telHref(d.phone))}">${esc(d.phone)}</a></p>`:'';
   if(!p&&!s){
     el.innerHTML=`<section class="qd" aria-labelledby="qd-t"><h4 id="qd-t">Quem decide</h4>
@@ -25,11 +28,11 @@ function _qdDesenhar(){
   }
   const nome=(p||s).name,cargo=p?dados.cargo:s.title;
   const pessoal=p&&p.phone&&!p.phone_geral;
-  const zap=p&&_podeWhatsapp(p)?_waHref(p.phone):'',li=p?_linkedinHref(p.linkedin_url):'';
+  const li=p?_linkedinHref(p.linkedin_url):'';
   const custo=p&&!p.revealed&&p.source==='lusha'&&p.can_reveal?.length?_prospCusto(p.can_reveal):null;
   const acoes=[
     pessoal?`<a class="mc-act call" href="${esc(_telHref(p.phone))}">${IC_PHONE} ${esc(p.phone)}</a>`:'',
-    zap?`<a class="mc-act wa" href="${esc(zap)}" target="_blank" rel="noopener" onclick="qdPerguntar()">${IC_CHAT} WhatsApp</a>`:'',
+    zap&&!noTopo?`<a class="mc-act wa" href="${esc(zap)}" target="_blank" rel="noopener" onclick="qdPerguntar()">${IC_CHAT} WhatsApp</a>`:'',
     p?.email?`<a class="mc-act" href="mailto:${esc(p.email)}">${IC_MAIL} ${esc(p.email)}</a>`:'',
     li?`<a class="mc-act" href="${esc(li)}" target="_blank" rel="noopener">${IC_LI_SM} LinkedIn</a>`:'',
     custo!==null?`<button type="button" class="set-btn primary" onclick="qdRevelar(this)">Ver telefone e e-mail${custo?` · ${custo} crédito${custo>1?'s':''} Lusha`:''}</button>`:'',
@@ -62,6 +65,7 @@ async function qdResposta(valor){
 
 function qdAdicionar(){
   const s=_qd?.dados?.socio;
+  if(typeof companyTab==='function')companyTab('pessoas');
   mcNovo();
   const f=document.querySelector('#mc-list .mc-form');
   if(!f)return;

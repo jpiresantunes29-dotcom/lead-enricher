@@ -4,13 +4,13 @@ registro de ligações com regras automáticas, follow-ups e convites .ics.
 """
 import csv
 import io
-from datetime import datetime, UTC, date
+from datetime import datetime, UTC
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import AfterValidator
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from models.database import get_db, Lead, Activity, Deal
@@ -20,6 +20,7 @@ from models.schemas import (
 from services.activity_rules import (
     apply_rules, build_ics, ACTIVITY_TYPES, CALL_OUTCOMES,
 )
+from routers.cadence import dia_ou_hoje, limites_do_dia
 from routers.deals import membro_atual, negocio_para_editar, sem_nulo, utc_na_saida
 from services import cadence
 from services.atividades import Prazo, sem_negocio_encerrado
@@ -310,7 +311,7 @@ def today_followups(
 ):
     """Fila do dia — follow-ups agendados para hoje (para navbar)."""
     user_id = current_user.get("sub")
-    today_date = datetime.now(UTC).date()
+    inicio, fim = limites_do_dia(dia_ou_hoje(None))
     acts = (
         sem_negocio_encerrado(db.query(Activity, Lead.domain, Lead.company_name))
         .outerjoin(Lead, Activity.lead_id == Lead.id)
@@ -322,7 +323,8 @@ def today_followups(
             Activity.type.in_(("task", "meeting", "call", "email")),
             Activity.due_at.isnot(None),
             Activity.completed_at.is_(None),
-            func.date(Activity.due_at) == today_date,
+            Activity.due_at >= inicio,
+            Activity.due_at < fim,
         )
         .order_by(Activity.due_at.asc())
         .all()

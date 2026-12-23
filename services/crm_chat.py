@@ -63,7 +63,9 @@ _FORA_DO_CONTEXTO = (RELATIONSHIP_DO_NOT_CONTACT, RELATIONSHIP_BLOCKED)
 
 _ESTAGIOS = {
     "novo": "Novo", "contatado": "Contatado", "reuniao_agendada": "Reunião agendada",
-    "oportunidade": "Oportunidade", "ganho": "Ganho", "perdido": "Perdido",
+    # Vendas ficam em Negócios; estes três só existem em registros antigos.
+    "oportunidade": "Oportunidade (registro antigo)", "ganho": "Ganho (registro antigo)",
+    "perdido": "Perdido (registro antigo)",
 }
 
 # Telefone: 8+ dígitos com separadores comuns; e-mail: o formato de sempre.

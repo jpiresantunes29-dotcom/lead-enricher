@@ -11,7 +11,11 @@ from typing import List, Optional
 
 from models.database import Activity, Lead
 
-PIPELINE_STAGES = ("novo", "contatado", "reuniao_agendada", "oportunidade", "ganho", "perdido")
+#: A prospecção termina na reunião; dali em diante quem anda é o negócio.
+PROSPECTING_STAGES = ("novo", "contatado", "reuniao_agendada")
+#: Do funil antigo. A API ainda aceita; `POST /api/my-work/leads-to-deals` leva para Negócios.
+LEGACY_DEAL_STAGES = ("oportunidade", "ganho", "perdido")
+PIPELINE_STAGES = PROSPECTING_STAGES + LEGACY_DEAL_STAGES
 
 CALL_OUTCOMES = ("no_answer", "busy", "voicemail", "talked", "meeting_scheduled")
 ACTIVITY_TYPES = ("call", "email", "meeting", "note", "task")
@@ -34,13 +38,22 @@ def add_business_days(start: datetime, days: int) -> datetime:
     return current
 
 
+def _avancar(lead: Optional[Lead], estagio: str) -> None:
+    """Só anda para a frente: ligação nova não tira a empresa de onde ela já chegou."""
+    ordem = PROSPECTING_STAGES.index
+    atual = (lead.stage or "novo") if lead else None
+    if atual in PROSPECTING_STAGES and ordem(estagio) > ordem(atual):
+        lead.stage = estagio
+
+
 def apply_rules(
-    lead: Lead,
+    lead: Optional[Lead],
     activity: Activity,
     meeting_at: Optional[datetime] = None,
 ) -> List[Activity]:
     """
-    Aplica as regras automáticas para uma atividade recém-registrada.
+    Aplica as regras automáticas para uma atividade recém-registrada, de uma
+    empresa ou de um negócio (aí `lead` é nulo e nenhum estágio muda).
     Retorna a lista de atividades derivadas criadas (para o chamador dar add).
     """
     derived: List[Activity] = []
@@ -50,38 +63,35 @@ def apply_rules(
         return derived
 
     outcome = activity.outcome
+    dono = {"lead_id": activity.lead_id or (lead.id if lead else None),
+            "deal_id": activity.deal_id, "user_id": activity.user_id}
 
     if outcome == "meeting_scheduled":
-        lead.stage = "reuniao_agendada"
+        _avancar(lead, "reuniao_agendada")
+        nome = (lead.company_name or lead.domain) if lead else activity.deal_title
         derived.append(Activity(
-            lead_id=lead.id,
-            user_id=activity.user_id,
+            **dono,
             type="meeting",
-            notes=f"Reunião com {lead.company_name or lead.domain}",
+            notes=f"Reunião com {nome}" if nome else "Reunião",
             due_at=meeting_at or add_business_days(now, 1),
         ))
 
     elif outcome == "talked":
-        if lead.stage == "novo":
-            lead.stage = "contatado"
+        _avancar(lead, "contatado")
 
     elif outcome in ("no_answer", "voicemail"):
-        if lead.stage == "novo":
-            lead.stage = "contatado"
+        _avancar(lead, "contatado")
         derived.append(Activity(
-            lead_id=lead.id,
-            user_id=activity.user_id,
+            **dono,
             type="task",
             notes=_FOLLOW_UP_NOTES[outcome],
             due_at=add_business_days(now, 2),
         ))
 
     elif outcome == "busy":
-        if lead.stage == "novo":
-            lead.stage = "contatado"
+        _avancar(lead, "contatado")
         derived.append(Activity(
-            lead_id=lead.id,
-            user_id=activity.user_id,
+            **dono,
             type="task",
             notes=_FOLLOW_UP_NOTES["busy"],
             due_at=add_business_days(now, 1),

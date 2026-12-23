@@ -23,6 +23,7 @@ from middleware.limites import LimitePadrao, limiter
 from routers import (
     message_templates, quote_links, price_tables, booking, notifications,
     stage_tasks, lead_forms, conversation_team, cnpj, crm_match,
+    companies, company_page, my_work,
 )
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
 from routers import batch, extension, internal, privacy
@@ -275,6 +276,9 @@ app.include_router(lead_forms.router)
 app.include_router(conversation_team.router)
 app.include_router(cnpj.router)
 app.include_router(crm_match.router)
+app.include_router(companies.router)
+app.include_router(company_page.router)
+app.include_router(my_work.router)
 app.include_router(reports_router.router)
 app.include_router(dashboard.router)
 app.include_router(integrations.router)
