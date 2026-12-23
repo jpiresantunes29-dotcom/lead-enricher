@@ -23,9 +23,10 @@ from models.database import Lead, Member, Org, Profile, HIDDEN_LEAD_STATUSES
 from services._utils import normalize_domain
 from services.domain_finder import find_domain
 from services.importer import looks_like_domain
-from services.empresas import tem_acesso, visiveis
+from services.empresas import EMPRESA_DE_COLEGA, dono_de, escondida, tem_acesso, visiveis
 from services.equipe import nome_do_membro
 from services.orgs import membro_do_usuario
+from services.permissoes import pode_mexer
 from services.enricher import enrich_company, ENRICHMENT_VERSION
 from services.tier_classifier import apply_tier
 from services.people.waterfall import ingest_enrichment
@@ -34,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 # Fichas com menos de 7 dias são servidas do cache
 CACHE_TTL_DAYS = 7
+
+# Quando a ficha existe, mas o papel da pessoa não a mostra.
+ERRO_DE_COLEGA = "empresa_de_colega"
 
 # Resultados possíveis de uma tentativa de enriquecimento.
 RESULT_CACHED = "cached"       # já tínhamos a ficha
@@ -173,7 +177,8 @@ def prepare_enrichment(db: Session, profile: Profile, raw_domain: str,
             error="acesso_desativado",
         ))
     # A ficha nova precisa de uma organização onde nascer.
-    org_id = membro_do_usuario(db, profile.id).org_id
+    membro = membro_do_usuario(db, profile.id)
+    org_id = membro.org_id
 
     cached = find_cached_lead(db, domain, profile.id)
     if cached:
@@ -191,14 +196,26 @@ def prepare_enrichment(db: Session, profile: Profile, raw_domain: str,
     if lead is None:
         # Dois colegas podem pesquisar o mesmo site ao mesmo tempo: um espera o
         # outro gravar e confere de novo. O commit solta a trava antes da coleta.
-        db.query(Org.id).filter(Org.id == org_id).with_for_update().one()
+        db.query(Org.id).filter(Org.id == org_id).with_for_update(key_share=True).one()
         lead = find_previous_attempt(db, domain, profile.id)
+        if lead is None and escondida(db, profile.id, domain):
+            db.rollback()
+            return PreparedEnrichment(outcome=EnrichOutcome(
+                result=RESULT_ERROR, message=EMPRESA_DE_COLEGA, error=ERRO_DE_COLEGA,
+            ))
         if lead is None:
             lead = reserve_lead(db, Lead(
                 user_id=profile.id, raw_input_domain=raw_domain, domain=domain, status="pending",
             ))
         else:
             db.commit()
+    # O que a própria pessoa começou e não terminou continua, qualquer que seja o papel.
+    comecou = lead.user_id == profile.id and lead.status == "pending"
+    if not comecou and not pode_mexer(db, membro, "companies.edit", dono_de(lead)):
+        return PreparedEnrichment(outcome=EnrichOutcome(
+            result=RESULT_CACHED, lead=lead,
+            message="Esta empresa já está na equipe. Abrimos a ficha sem atualizar os dados.",
+        ))
     return PreparedEnrichment(domain=domain, lead=lead)
 
 

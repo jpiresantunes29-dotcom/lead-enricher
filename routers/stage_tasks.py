@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from models.database import Member, Pipeline, Stage, StageTask, get_db
 from routers.deals import membro_atual
 from services.entrada import texto
+from services.permissoes import pode
 
 router = APIRouter(prefix="/api/stage-tasks", tags=["stage_tasks"])
 
@@ -28,7 +29,7 @@ class Ordem(BaseModel):
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
 def _so_admin(membro: Member = Depends(membro_atual)) -> Member:
-    if membro.role != "admin":
+    if not pode(membro, "crm.manage"):
         raise HTTPException(status_code=403,
                             detail="Só um administrador pode mudar as tarefas automáticas.")
     return membro
@@ -72,7 +73,7 @@ def listar(pipeline_id: Optional[int] = Query(None, ge=1, le=2 ** 31 - 1),
               .order_by(StageTask.position, StageTask.id)):
         por_etapa[t.stage_id].append(_saida(t))
     return {
-        "can_manage": membro.role == "admin", "limit": LIMITE_POR_ETAPA,
+        "can_manage": pode(membro, "crm.manage"), "limit": LIMITE_POR_ETAPA,
         "pipeline_id": funil.id,
         "pipelines": [{"id": p.id, "name": p.name} for p in funis],
         "stages": [{"id": s.id, "name": s.name, "tasks": por_etapa[s.id]} for s in funil.stages],

@@ -159,10 +159,11 @@ document.getElementById=id=>{
 ctx.getComputedStyle=()=>({position:'sticky'});
 ctx.setTimeout=(f,t)=>{if(t===300)setImmediate(f);return 0;};
 ctx.history.replaceState=(a,b,h)=>{ctx.location.hash=h;};
-for(const f of ['deals','tags','contacts','activities','quem-decide','company-page'])
+for(const f of ['deals','tags','contacts','activities','quem-decide','custom-fields','email-box','company-page'])
   vm.runInContext(fs.readFileSync('static/js/'+f+'.js','utf8'),ctx);
 vm.runInContext(`
-  const FICHA={stage:'novo',created_by:'Ana',lusha:false,deals:[],contacts:[],tasks:[],history:[]};
+  loadChoices=async()=>{_tags=[{id:1,name:'Quente',color:'red'},{id:2,name:'<b>Fria</b>',color:'blue'}];_team=[{id:'a',name:'Ana',me:true},{id:'b',name:'Bia'}];};
+  const FICHA={company:{name:'Sol',site:'sol.com.br'},owner:{id:'a',name:'Ana'},tags:[],custom_fields:[],can_edit:true,can_merge:false,stage:'novo',created_by:'Ana',lusha:false,deals:[],contacts:[],tasks:[],history:[]};
   const aberta=()=>Object.keys(CP_ABAS).filter(k=>!els['painel-'+k].hidden).join();
   const pediu=t=>chamadas.filter(c=>c[1].includes(t)).length;
   respostas={'/ficha':responde(200,FICHA)};
@@ -229,7 +230,7 @@ def test_contatos_so_carregam_na_aba_e_a_lusha_espera_o_clique():
 def test_negocios_e_atividades_na_tela():
     _tela("""
       const dono={id:'b',name:'Bia <i>'};
-      respostas={'/ficha':responde(200,{...FICHA,
+      respostas={'/ficha':responde(200,{...FICHA,owner:dono,
         deals:[{id:4,title:'Plano <b>',value_cents:150000,status:'open',stage:'Proposta',pipeline:'Vendas',owner:dono,tags:[],next_due_at:'2020-01-01T10:00:00Z'},
           {id:5,title:'Velho',value_cents:9,status:'lost',lost_reason:'Preço',stage:'Proposta',pipeline:'Vendas',owner:dono,tags:[]}],
         contacts:[{id:9,name:'Rui',phone:'+5511988887777'}],
@@ -262,4 +263,47 @@ def test_whatsapp_aparece_uma_vez_so():
       respostas['/quem-decide']=responde(200,{pessoa:{...ana,whatsapp:false}});
       await quemDecide(els['quem-decide'],{leadId:7});
       assert.strictEqual(els['cp-zap'].innerHTML,'');
+    """)
+
+
+def test_responsavel_etiquetas_e_campos_na_ficha():
+    _tela("""
+      const mau='<b>x</b>';
+      respostas={'/ficha':responde(200,{...FICHA,can_merge:true,owner:{id:'b',name:mau},tags:[{id:1,name:mau,color:'red'}],
+        custom_fields:[{id:3,label:mau,kind:'multi',options:['A'],value:['A',mau]},
+          {id:4,label:'Site do pedido',kind:'link',options:[],value:'https://a.com/"><b>'},
+          {id:5,label:'Ruim',kind:'link',options:[],value:'javascript:alert(1)'},
+          {id:6,label:'Vazio',kind:'email',options:[],value:null}]})};
+      renderResult({...LEAD});await espera();await espera();
+      const h=els['cp-dados'].innerHTML;
+      assert(!h.includes('<b>')&&h.includes('openCompanyOwner()')&&!h.includes('openOwnerChange'));
+      assert(h.includes("removeTag('company',1)")&&h.includes("addTag('company'"));
+      assert(h.includes('href="https://a.com/')&&!h.includes('href="javascript')&&!h.includes('Vazio'));
+      assert(!els['cp-unir'].hidden&&!els['cp-editar'].hidden);
+
+      await addTag('company',2);
+      assert(chamadas.some(c=>c[0]==='PUT'&&c[1]==='/api/companies/7/tags/2'));
+
+      respostas={'/ficha':responde(200,{...FICHA,can_edit:false})};
+      renderResult({...LEAD});await espera();await espera();
+      assert(!/<button|<form/.test(els['cp-dados'].innerHTML));
+      assert(els['cp-editar'].hidden&&els['cp-unir'].hidden);
+    """)
+
+
+def test_emails_da_empresa_abrem_na_aba_atividades():
+    _tela("""
+      const pedidos=[],escritos=[];
+      renderEmails=(el,alvo)=>pedidos.push([el===els['cp-emails'],JSON.stringify(alvo)]);
+      respostas={'/ficha':responde(200,{...FICHA,can_email:true})};
+      renderResult({...LEAD});await espera();
+      assert.strictEqual(pedidos.length,0);
+      assert.strictEqual(els['cp-email'].hidden,false);
+      companyTab('atividades');await espera();
+      companyTab('resumo');companyTab('atividades');await espera();
+      assert.deepStrictEqual(pedidos,[[true,'{"leadId":7}']]);
+
+      respostas={'/ficha':responde(200,{...FICHA,can_email:false})};
+      renderResult({...LEAD});await espera();
+      assert.strictEqual(els['cp-email'].hidden,true);
     """)

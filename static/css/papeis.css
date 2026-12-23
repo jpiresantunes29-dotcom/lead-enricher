@@ -1,0 +1,57 @@
+/* Papéis e grupos. Base em styles.css (.deal-*, .panel). */
+
+/* ── Listas ── */
+.pap,.pap-sec{display:grid;gap:var(--space-2);min-width:0}
+.pap{gap:var(--space-5)}
+.pap-topo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3)}
+.pap-topo h2,.pap-campos h2,.pap-previa h3{font-size:14px;font-weight:600}
+.pap-lista{list-style:none;margin:0;padding:0 var(--space-4)}
+.pap-lista li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);padding:var(--space-3) 0}
+.pap-lista li+li{border-top:1px solid var(--border)}
+.pap-info{flex:1 1 260px;display:grid;gap:var(--space-1);min-width:0;overflow-wrap:anywhere}
+.pap small{color:var(--text-2)}
+
+/* ── Editor ── */
+.pap-form{display:grid;gap:var(--space-4);min-width:0}
+.pap-campos{display:grid;gap:var(--space-4);min-width:0}
+.pap-campo{display:grid;gap:var(--space-1);min-width:0}
+.pap-form :is(select,input:not([type=checkbox])){
+  height:40px;width:100%;min-width:0;padding:0 var(--space-2);border:1px solid var(--border-input);
+  border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font:inherit;
+}
+.pap-form [aria-invalid="true"]{border-color:var(--err)}
+.pap-grupo{min-width:0;margin:0;padding:0 var(--space-4)}
+.pap-grupo legend{padding:0 var(--space-1);font-weight:600}
+.pap-linha{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,220px);align-items:center;gap:var(--space-3);padding:var(--space-3) 0}
+.pap-linha+.pap-linha{border-top:1px solid var(--border)}
+.pap-linha>div{display:grid;gap:var(--space-1);min-width:0}
+.pap-linha input[type=checkbox]{width:20px;height:20px;justify-self:end;accent-color:var(--accent)}
+
+/* ── Prévia ── */
+.pap-previa{display:grid;gap:var(--space-3);align-content:start;min-width:0;padding:var(--space-4)}
+.pap-previa table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.pap-previa :is(th,td){padding:var(--space-1);text-align:right;font-weight:400}
+.pap-previa th:first-child{text-align:left}
+.pap-previa thead th{color:var(--text-2)}
+.pap-previa tbody tr{border-top:1px solid var(--border)}
+.pap-texto h4{margin:var(--space-3) 0 var(--space-1);font-size:13px;font-weight:600}
+.pap-texto ul{margin:0;padding-left:var(--space-4);color:var(--text-2)}
+.pap-alerta{margin-top:var(--space-2);padding:var(--space-2);border:1px solid var(--warn-border);border-radius:var(--radius-sm);background:var(--warn-bg);color:var(--warn)}
+
+/* ── Janela do grupo ── */
+.pap-pessoas{display:grid;min-width:0;max-height:320px;overflow:auto;margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md)}
+.pap-pessoas>div{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3)}
+.pap-pessoas>div+div{border-top:1px solid var(--border)}
+.deal-dialog .pap-pessoas .deal-check{min-width:0;margin:0;padding:var(--space-2) 0}
+.pap-pessoas span{overflow-wrap:anywhere}
+
+.pap :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+@media (min-width:1100px){
+  .pap-form{grid-template-columns:minmax(0,1fr) 320px;align-items:start}
+  .pap-previa{position:sticky;top:var(--space-4);max-height:calc(100vh - 2*var(--space-4));overflow:auto}
+}
+@media (max-width:560px){
+  .pap-linha:has(select){grid-template-columns:minmax(0,1fr)}
+  .pap-linha:has(input){grid-template-columns:minmax(0,1fr) auto}
+}

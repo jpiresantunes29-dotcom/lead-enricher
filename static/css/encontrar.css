@@ -1,0 +1,103 @@
+/* Encontrar clientes (static/js/encontrar.js). Base em companies.css (tabela, filtros, cartões do celular),
+   styles.css (.panel, .deal-bar, .deal-dialog) e shell.css (.menu-sys). */
+.enc :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.enc [aria-busy="true"]:is(button,li){opacity:.6}
+.enc-topo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);margin-bottom:var(--space-3)}
+.enc-barra{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-bottom:var(--space-3)}
+.enc-barra>small{color:var(--text-2)}
+.enc-direita{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-left:auto}
+.enc .company-tools>.menu-sys{margin-left:auto}
+.enc-titulo{margin-bottom:var(--space-3);font-size:16px}
+.enc-erro{margin-bottom:var(--space-3);color:var(--err)}
+.enc-erro:empty{display:none}
+.deal-dialog label[hidden]{display:none}
+
+/* ── Filtros ── */
+.enc-filtros .deal-bar input:disabled{background:var(--surface-2);color:var(--text-2)}
+.enc-filtros [aria-invalid="true"]{border-color:var(--err)}
+.enc-checks{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin-bottom:var(--space-2)}
+.enc-check{display:flex;align-items:center;gap:var(--space-2);min-height:32px;color:var(--text);cursor:pointer}
+.enc .enc-check input{width:auto;height:auto}
+.enc-ativ{position:relative;display:grid;gap:var(--space-1);flex:1 1 220px;color:var(--text-2)}
+.enc-ativ ul{
+  position:absolute;top:calc(100% + 4px);left:0;z-index:130;width:min(420px,calc(100vw - 48px));max-height:320px;overflow:auto;
+  margin:0;padding:var(--space-1);list-style:none;border:1px solid var(--border-2);border-radius:var(--radius-md);
+  background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);
+}
+.enc-ativ li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);cursor:pointer;overflow-wrap:anywhere}
+.enc-ativ li:hover,.enc-ativ li.foco{background:var(--accent-bg)}
+.enc-ativ li[aria-selected="true"]{color:var(--accent-text);font-weight:600}
+.enc-ativ li.enc-nada{display:block;cursor:default;background:none;color:var(--text-2)}
+.enc-ativ small{color:var(--text-2);font-weight:400}
+
+/* ── Menus ── */
+.enc-colunas{color:var(--text)}
+.enc-colunas .enc-check{padding:0 var(--space-2);border-radius:var(--radius-sm)}
+.enc-colunas .enc-check:hover{background:var(--surface)}
+.enc-salvas{margin:0;gap:0;max-height:320px;overflow:auto;list-style:none;width:280px;padding:var(--space-1)}
+.enc-salvas li{display:flex;align-items:center;gap:var(--space-1)}
+.enc-salvas .sb-menu-item{flex:1;min-width:0;text-align:left}
+.enc-salvas span{overflow-wrap:anywhere}
+
+/* ── Tabela e listas ── */
+.enc-nome{padding:0;text-align:left;color:var(--text);font:inherit;font-weight:600}
+.enc-nome:hover{text-decoration:underline}
+.company-tbl .enc-nome{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.enc-tbl .company-name>div{max-width:240px}
+.enc-tbl td>div{max-width:140px}
+/* Salvar fica à vista mesmo quando a tabela rola para o lado. */
+@media (min-width:761px){
+  .enc-tbl td:last-child,.enc-tbl th:last-child{position:sticky;right:0;background:var(--bg-2)}
+}
+.enc-selo{
+  display:inline-block;margin-top:var(--space-1);padding:0 var(--space-2);border:1px solid var(--ok-border);
+  border-radius:var(--radius-sm);background:var(--ok-bg);color:var(--ok);font-size:12px;line-height:20px;white-space:nowrap;
+}
+.enc-tbl .company-name a.enc-selo{display:inline-block;color:var(--ok);font-weight:500}
+a.enc-selo:hover{border-color:var(--ok);text-decoration:underline}
+.enc-listas{margin:0;padding:0 var(--space-4);list-style:none}
+.enc-listas li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);min-height:48px;padding:var(--space-2) 0;border-top:1px solid var(--border)}
+.enc-listas li:first-child{border-top:0}
+.enc-listas .enc-nome{min-width:0;min-height:32px;overflow-wrap:anywhere}
+.enc-listas small{color:var(--text-2)}
+.enc-listas .hist-btn{margin-left:auto}
+
+/* ── Ficha ao lado ── */
+.enc-painel{
+  position:fixed;inset:0 0 0 auto;width:min(480px,100%);max-width:none;height:100dvh;max-height:none;margin:0;padding:var(--space-5);
+  overflow:auto;overflow-wrap:anywhere;border:0;border-left:1px solid var(--border-2);background:var(--bg-2);color:var(--text);box-shadow:var(--shadow-lg);
+}
+.enc-painel::backdrop{background:var(--overlay)}
+.enc-painel>*+*{margin-top:var(--space-4)}
+.enc-painel header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-3)}
+.enc-painel h2{font-size:18px}
+.enc-painel h2:focus-visible{outline:0}
+.enc-painel h3{margin-bottom:var(--space-2);font-size:14px}
+.enc-painel p{color:var(--text-2)}
+.enc-painel .deal-notice{color:var(--ok)}
+.enc-painel .deal-notice.erro{color:var(--err)}
+.enc-painel section{padding-top:var(--space-4);border-top:1px solid var(--border)}
+.enc-painel dl{display:grid;gap:var(--space-2);margin:0}
+.enc-painel dl div{display:grid;grid-template-columns:130px minmax(0,1fr);gap:var(--space-2)}
+.enc-painel dt{color:var(--text-2)}
+.enc-painel dd{margin:0}
+.enc-painel dd a{color:var(--accent-text)}
+.enc-painel ul{display:grid;gap:var(--space-2);margin:0;padding:0;list-style:none}
+.enc-painel li strong{display:block}
+.enc-painel li span{color:var(--text-2)}
+.enc-painel details{margin-top:var(--space-3)}
+.enc-painel summary{min-height:32px;cursor:pointer;color:var(--accent-text)}
+.enc-painel .enc-honesto{
+  margin-top:var(--space-3);padding:var(--space-2) var(--space-3);border:1px solid var(--warn-border);
+  border-radius:var(--radius-md);background:var(--warn-bg);color:var(--warn);
+}
+
+@media (max-width:760px){
+  .enc-filtros .enc-ativ{flex-basis:100%}
+  .enc-direita,.enc .company-tools>.menu-sys{margin-left:0}
+  .enc-tbl td>div,.enc-tbl .company-name>div{max-width:none}
+  .company-tbl .enc-nome{white-space:normal;overflow-wrap:anywhere;min-height:32px}
+  .enc-check{min-height:40px}
+  .enc-painel{padding:var(--space-4);border-left:0}
+  .enc-painel .deal-actions>*{flex:1 1 140px;justify-content:center;min-height:40px}
+}

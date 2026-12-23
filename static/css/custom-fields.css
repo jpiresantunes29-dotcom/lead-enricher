@@ -6,11 +6,19 @@
 .cf-grupo label{min-width:0}
 .cf-grupo label>span{overflow-wrap:anywhere}
 .cf-grupo small,.cf-form small{color:var(--text-2)}
-.cf-grupo :is(input,select){min-width:0}
+.cf-grupo :is(input,select,textarea){min-width:0}
+.cf-varias{min-width:0;margin:0;padding:0;border:0}
+.cf-varias>div{max-height:32vh;overflow-y:auto;padding:var(--space-1)}
+.cf-varias legend{padding:0;overflow-wrap:anywhere}
+.cf-varias .deal-check{min-width:0;min-height:32px;margin-top:0}
+.cf-varias .deal-check input{flex-shrink:0}
+.cf-varias[aria-invalid]{outline:2px solid var(--err);outline-offset:4px;border-radius:var(--radius-sm)}
 
 /* ── Ficha ── */
 .cf-ficha{display:grid;gap:var(--space-2);min-width:0}
 .cf-ficha dt{overflow-wrap:anywhere}
+.cf-ficha dd .btn-link{text-align:left;overflow-wrap:anywhere;white-space:normal}
+.cf-longo{white-space:pre-wrap}
 
 /* ── Gestão ── */
 .cf-topo{align-items:center;color:var(--text-2)}
@@ -29,4 +37,4 @@
 .cf-form textarea{min-width:0}
 .cf-previa{display:grid;gap:var(--space-2);min-width:0;padding:var(--space-3);border-radius:var(--radius-md);background:var(--surface)}
 .cf-previa .cf-grupo{padding:0;border:0}
-.cf-previa legend{display:none}
+.cf-previa .cf-grupo>legend{display:none}

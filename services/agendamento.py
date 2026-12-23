@@ -141,7 +141,7 @@ def horarios_livres(db: Session, pagina: BookingPage) -> list:
 # ── Reserva ──────────────────────────────────────────────────────────────────
 def travar_membro(db: Session, user_id: str) -> None:
     """Enfileira as reservas da mesma pessoa: a segunda já enxerga a primeira."""
-    db.query(Member.user_id).filter(Member.user_id == user_id).with_for_update().first()
+    db.query(Member.user_id).filter(Member.user_id == user_id).with_for_update(key_share=True).first()
 
 
 def pagina_no_ar(db: Session, slug: str) -> Optional[tuple]:

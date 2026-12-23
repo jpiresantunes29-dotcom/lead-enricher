@@ -21,7 +21,10 @@ from models.schemas import (
 from services import cadence as cad
 from services.atividades import sem_negocio_encerrado
 from services.domain_list import parse as parse_domains
-from services.empresas import empresa_visivel, visiveis
+from services.empresas import dono_de, empresa_visivel, visiveis
+from services.permissoes import (
+    condicao_de_empresas, conferir_empresa, exigir, nivel, pode_mexer,
+)
 from services.tier_classifier import apply_tier, team_of
 from services.whatsapp_decisor import marcar_em_lote
 
@@ -89,6 +92,7 @@ def post_cadencia(
     """O vendedor diz o que aconteceu; a próxima tarefa nasce sozinha."""
     user_id = _user(current_user)
     lead = _get_user_lead(db, lead_id, user_id)
+    conferir_empresa(db, user_id, lead)
     try:
         r = cad.registrar(db, lead, user_id, body.resultado,
                           notas=body.notas, reuniao_em=body.reuniao_em)
@@ -221,13 +225,13 @@ def agenda(
 def agendar_lote(
     body: LoteRequest,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(exigir("companies.edit")),
 ):
     """
     Agenda os próximos N leads não executados numa data. `preview` mostra o
     lote sem gravar — o vendedor confere antes de reservar o dia.
     """
-    user_id = _user(current_user)
+    user_id = membro.user_id
     hoje = datetime.now(UTC).astimezone(cad.TZ).date()
     if body.dia < hoje:
         raise HTTPException(status_code=422, detail="Escolha hoje ou uma data futura.")
@@ -241,7 +245,9 @@ def agendar_lote(
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="Mix inválido.")
 
-    candidatos = cad.candidatos_do_lote(db, user_id)
+    candidatos = {
+        tier: [e for e in leads if pode_mexer(db, membro, "companies.edit", dono_de(e))]
+        for tier, leads in cad.candidatos_do_lote(db, user_id).items()}
     lote = cad.montar_lote(candidatos, body.total, mix)
     por_tier = {str(t): sum(1 for lead in lote if lead.tier == t) for t in (1, 2, 3)}
     disponiveis = {str(t): len(candidatos.get(t, [])) for t in (1, 2, 3)}
@@ -307,15 +313,16 @@ def tiers_resumo(
 def reclassificar_todos(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(exigir("companies.edit")),
 ):
     """
-    Classifica de uma vez todas as fichas da equipe. Só relê o banco.
+    Classifica de uma vez as fichas da equipe que a pessoa pode alterar. Só relê o banco.
 
     Existe para a base anterior a esta funcionalidade: sem isso, fichas
     antigas nunca ganhariam tier e nunca entrariam num lote de agendamento.
     """
-    user_id = _user(current_user)
-    leads = db.query(Lead).filter(visiveis(user_id),
+    user_id = membro.user_id
+    leads = db.query(Lead).filter(condicao_de_empresas(membro, "edit"),
                                   Lead.status.notin_(HIDDEN_LEAD_STATUSES)).all()
     for lead in leads:
         apply_tier(db, lead, user_id, current_user.get("email"))
@@ -346,6 +353,14 @@ def list_clientes(
     }
 
 
+def _muda_a_base(membro: Member = Depends(membro_atual)) -> None:
+    """A base reclassifica as empresas de todos: só quem altera todas mexe nela."""
+    if nivel(membro, "companies.edit") != "all":
+        raise HTTPException(status_code=403, detail=(
+            "A base de clientes vale para a equipe toda, e o seu acesso não altera todas "
+            "as empresas. Peça a um administrador da equipe."))
+
+
 def _reclassificar_dominios(db: Session, current_user: dict, dominios: List[str]) -> int:
     """Reaplica o tier nas fichas da equipe com esses domínios."""
     if not dominios:
@@ -357,7 +372,7 @@ def _reclassificar_dominios(db: Session, current_user: dict, dominios: List[str]
     return len(leads)
 
 
-@router.post("/clientes")
+@router.post("/clientes", dependencies=[Depends(_muda_a_base)])
 def add_clientes(
     body: ClientesRequest,
     db: Session = Depends(get_db),
@@ -388,7 +403,7 @@ def add_clientes(
     }
 
 
-@router.delete("/clientes/{domain}", status_code=204)
+@router.delete("/clientes/{domain}", status_code=204, dependencies=[Depends(_muda_a_base)])
 def delete_cliente(
     domain: str,
     db: Session = Depends(get_db),

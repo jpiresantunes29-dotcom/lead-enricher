@@ -89,8 +89,8 @@ def test_cria_edita_conta_e_exclui(equipe):
     ana.put(f"/api/deals/{negocio}/tags/{quente}")
     ana.put(f"/api/contacts/{pessoa}/tags/{quente}")
     assert ana.get("/api/tags").json() == {"can_manage": True, "tags": [
-        {"id": fria, "name": "Água fria", "color": "blue", "deals": 0, "contacts": 0},
-        {"id": quente, "name": "Muito Quente", "color": "red", "deals": 1, "contacts": 1}]}
+        {"id": fria, "name": "Água fria", "color": "blue", "deals": 0, "companies": 0, "contacts": 0},
+        {"id": quente, "name": "Muito Quente", "color": "red", "deals": 1, "companies": 0, "contacts": 1}]}
 
     mudada = ana.patch(f"/api/tags/{quente}", json={"name": "muito quente", "color": "amber"})
     assert mudada.json() == {"id": quente, "name": "muito quente", "color": "amber"}

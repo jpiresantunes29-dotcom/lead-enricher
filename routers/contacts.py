@@ -24,17 +24,20 @@ from services.campos import (
     Valores, campos_da_organizacao, campos_para_tela, sugerir_colunas_dos_campos, texto_do_valor,
     validar_campos,
 )
+from services.consentimentos import base_padrao, guardar_recusas, permissoes
 from services.contatos import (
     AVISO_BLOQUEIO, BaseLegal, Cargo, Cpf, DadosDoContato, Email, Nome, Origem, Telefone,
     buscar_duplicado, esta_bloqueado, novo_contato,
 )
-from services.empresas import visiveis
 from services.entrada import sem_nulo
 from services.etiquetas import desligar, exigir_etiquetas, ligar, resumo, soltar_todas
 from services.exporter import _sanitize
 from services.filtros import aplicar_filtro, filtro_pedido
 from services.importar_contatos import CAMPOS_IMPORTADOS, importar, ler_planilha, sugerir_colunas
 from services.importer import MAX_FILE_BYTES, SpreadsheetError
+from services.permissoes import (
+    alcance, condicao, condicao_de_empresas, exigir, pode, pode_mexer, recusar,
+)
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
@@ -74,25 +77,25 @@ class Lote(BaseModel):
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
-def _pode_editar(membro: Member, contato: Contact) -> bool:
-    return membro.role == "admin" or contato.owner_id == membro.user_id
-
-
-def _contato(db: Session, membro: Member, contact_id: int, editar: bool = False) -> Contact:
-    consulta = db.query(Contact).filter(Contact.id == contact_id, Contact.org_id == membro.org_id)
-    if editar:
+def _contato(db: Session, membro: Member, contact_id: int, acao: str = "view") -> Contact:
+    consulta = db.query(Contact).filter(
+        Contact.id == contact_id, Contact.org_id == membro.org_id,
+        condicao(membro, "contacts.view", Contact.owner_id))
+    if acao != "view":
         consulta = consulta.with_for_update()
     contato = consulta.first()
     if contato is None:
         raise HTTPException(status_code=404, detail="Pessoa não encontrada.")
-    if editar and not _pode_editar(membro, contato):
+    if not pode_mexer(db, membro, f"contacts.{acao}", contato.owner_id):
+        if not pode(membro, f"contacts.{acao}"):
+            raise recusar(f"contacts.{acao}")
         raise HTTPException(status_code=403, detail="Só o responsável pode alterar esta pessoa.")
     return contato
 
 
 def _exigir_empresa(db: Session, membro: Member, lead_id: Optional[int]) -> None:
     if lead_id is not None and not db.query(Lead.id).filter(
-        Lead.id == lead_id, visiveis(membro.user_id)
+        Lead.id == lead_id, condicao_de_empresas(membro)
     ).first():
         raise HTTPException(status_code=422, detail="Empresa não encontrada.")
 
@@ -149,7 +152,8 @@ def filtros_da_lista(
 
 
 def consulta_de_contatos(db: Session, membro: Member, f: dict) -> Consulta:
-    consulta = db.query(Contact).filter(Contact.org_id == membro.org_id)
+    consulta = db.query(Contact).filter(
+        Contact.org_id == membro.org_id, condicao(membro, "contacts.view", Contact.owner_id))
     if f["q"]:
         consulta = consulta.filter(_filtro_de_busca(f["q"]))
     if f["lead_id"] is not None:
@@ -198,14 +202,21 @@ def listar(
 
 @router.post("", status_code=201)
 def criar(body: ContactCreate, db: Session = Depends(get_db),
-          membro: Member = Depends(membro_atual)):
+          membro: Member = Depends(exigir("contacts.create"))):
     travar_organizacao(db, membro)
     _exigir_empresa(db, membro, body.lead_id)
     _exigir_sem_bloqueio(db, body.email, body.phone)
     body.source = validar_opcao(db, membro.org_id, "source", body.source)
     custom = validar_campos(db, membro.org_id, "contact", body.custom)
+    if "legal_basis" not in body.model_fields_set:
+        body.legal_basis = base_padrao(db, membro.org_id)
     dados = body.model_dump(exclude={"allow_duplicate", "custom"})
     if not body.allow_duplicate and (igual := buscar_duplicado(db, membro.org_id, dados)):
+        if not db.query(Contact.id).filter(
+            Contact.id == igual.id, condicao(membro, "contacts.view", Contact.owner_id)
+        ).first():
+            raise HTTPException(status_code=409, detail=(
+                "Já existe uma pessoa parecida com outro responsável. Fale com um administrador."))
         raise HTTPException(status_code=409, detail={
             "message": "Já existe uma pessoa parecida.",
             "duplicate": {"id": igual.id, "name": igual.name}})
@@ -231,15 +242,19 @@ def em_lote(body: Lote, db: Session = Depends(get_db), membro: Member = Depends(
     etiquetas = etiquetas_do_lote(db, membro, body.tag_ids) if mexe_em_etiqueta else []
     novo = novo_responsavel(db, membro, body.owner_id) if body.action == "set_owner" else None
 
+    # Recusa de contato qualquer colega que vê a pessoa registra.
+    acao = {"delete": "delete", "opt_out": "view"}.get(body.action, "edit")
+    donos = alcance(db, membro, "contacts", acao)
     pedidos = set(body.ids)
     contatos = (db.query(Contact)
                 .filter(Contact.org_id == membro.org_id, Contact.id.in_(pedidos))
                 .order_by(Contact.id).with_for_update().all())
-    # Recusa de contato qualquer colega registra; o resto exige ser responsável ou admin.
-    ids = [c.id for c in contatos if body.action == "opt_out" or _pode_editar(membro, c)]
+    ids = [c.id for c in contatos if donos is None or c.owner_id in donos]
     if ids:
         alvo = db.query(Contact).filter(Contact.org_id == membro.org_id, Contact.id.in_(ids))
         if body.action == "delete":
+            saem = set(ids)
+            guardar_recusas(db, [c for c in contatos if c.id in saem])
             db.query(Deal).filter(Deal.org_id == membro.org_id, Deal.contact_id.in_(ids)).update(
                 {Deal.contact_id: None}, synchronize_session=False)
             soltar_todas(db, contact_tags, ids)
@@ -274,7 +289,7 @@ def exportar(
     filtros: dict = Depends(filtros_da_lista),
     include_cpf: bool = Query(False),
     db: Session = Depends(get_db),
-    membro: Member = Depends(membro_atual),
+    membro: Member = Depends(exigir("contacts.export")),
 ):
     contatos = (_ordenar(consulta_de_contatos(db, membro, filtros).options(joinedload(Contact.lead)),
                          filtros["sort"]).limit(LIMITE_EXPORTACAO).all())
@@ -317,7 +332,7 @@ def _ler_envio(arquivo: UploadFile):
 @limiter.limit("20/minute")
 def previa_da_importacao(request: Request, file: UploadFile = File(...),
                          db: Session = Depends(get_db),
-                         membro: Member = Depends(membro_atual)):
+                         membro: Member = Depends(exigir("contacts.import"))):
     colunas, linhas = _ler_envio(file)
     campos = campos_da_organizacao(db, membro.org_id, "contact", so_ativos=True)
     sugeridas = sugerir_colunas(colunas)
@@ -336,7 +351,7 @@ def confirmar_importacao(
     legal_basis: BaseLegal = Form(...),
     duplicates: Literal["skip", "create"] = Form("skip"),
     db: Session = Depends(get_db),
-    membro: Member = Depends(membro_atual),
+    membro: Member = Depends(exigir("contacts.import")),
 ):
     colunas, linhas = _ler_envio(file)
     personalizados = campos_da_organizacao(db, membro.org_id, "contact", so_ativos=True)
@@ -352,7 +367,7 @@ def confirmar_importacao(
         raise HTTPException(status_code=422, detail="Escolha a coluna do nome e confira as demais.")
     travar_organizacao(db, membro)
     return importar(db, membro, linhas, campos, legal_basis, duplicates == "skip",
-                    personalizados)
+                    personalizados, arquivo=file.filename or "")
 
 
 # ── Uma pessoa ───────────────────────────────────────────────────────────────
@@ -360,9 +375,13 @@ def confirmar_importacao(
 def detalhe(contact_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
     contato = _contato(db, membro, contact_id)
-    negocios = (db.query(Deal).filter(Deal.contact_id == contato.id)
+    negocios = (db.query(Deal)
+                .filter(Deal.contact_id == contato.id,
+                        condicao(membro, "deals.view", Deal.owner_id))
                 .order_by(Deal.id.desc()).limit(100).all())
-    return {**_saida(db, contato), "can_edit": _pode_editar(membro, contato),
+    return {**_saida(db, contato), "can_edit": pode_mexer(db, membro, "contacts.edit", contato.owner_id),
+            "can_delete": pode_mexer(db, membro, "contacts.delete", contato.owner_id),
+            "refused": [canal for canal, (livre, _) in permissoes(db, contato).items() if not livre],
             "custom_fields": campos_para_tela(db, membro.org_id, "contact", contato.custom),
             "deals": [{"id": n.id, "title": n.title, "value_cents": n.value_cents,
                        "status": n.status} for n in negocios]}
@@ -371,7 +390,7 @@ def detalhe(contact_id: int, db: Session = Depends(get_db),
 @router.patch("/{contact_id}")
 def editar(contact_id: int, body: ContactUpdate, db: Session = Depends(get_db),
            membro: Member = Depends(membro_atual)):
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "edit")
     mudancas = body.model_dump(exclude_unset=True, exclude={"custom"})
     if mudancas.get("source"):
         mudancas["source"] = validar_opcao(db, membro.org_id, "source", mudancas["source"],
@@ -391,7 +410,8 @@ def editar(contact_id: int, body: ContactUpdate, db: Session = Depends(get_db),
 @router.delete("/{contact_id}", status_code=204)
 def excluir(contact_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "delete")
+    guardar_recusas(db, [contato])
     db.query(Deal).filter(Deal.contact_id == contato.id).update({Deal.contact_id: None})
     soltar_todas(db, contact_tags, [contato.id])
     db.delete(contato)
@@ -403,7 +423,7 @@ def excluir(contact_id: int, db: Session = Depends(get_db),
 def trocar_responsavel(contact_id: int, body: OwnerChange, db: Session = Depends(get_db),
                        membro: Member = Depends(membro_atual)):
     novo = novo_responsavel(db, membro, body.owner_id)
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "edit")
     contato.owner_id = novo.user_id
     db.commit()
     return _saida(db, contato)
@@ -413,7 +433,7 @@ def trocar_responsavel(contact_id: int, body: OwnerChange, db: Session = Depends
 def por_etiqueta(contact_id: int, tag_id: int, db: Session = Depends(get_db),
                  membro: Member = Depends(membro_atual)):
     etiquetas = exigir_etiquetas(db, membro.org_id, [tag_id])
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "edit")
     ligar(db, contact_tags, [contato.id], etiquetas)
     db.commit()
     return _saida(db, contato)
@@ -423,7 +443,7 @@ def por_etiqueta(contact_id: int, tag_id: int, db: Session = Depends(get_db),
 def tirar_etiqueta(contact_id: int, tag_id: int, db: Session = Depends(get_db),
                    membro: Member = Depends(membro_atual)):
     etiquetas = exigir_etiquetas(db, membro.org_id, [tag_id])
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "edit")
     desligar(db, contact_tags, [contato.id], etiquetas)
     db.commit()
     return _saida(db, contato)
@@ -433,7 +453,7 @@ def tirar_etiqueta(contact_id: int, tag_id: int, db: Session = Depends(get_db),
 @router.post("/{contact_id}/opt-out")
 def descadastrar(contact_id: int, db: Session = Depends(get_db),
                  membro: Member = Depends(membro_atual)):
-    """Qualquer colega registra a recusa; só o responsável ou admin desfaz."""
+    """Quem vê a pessoa registra a recusa; só quem pode editar desfaz."""
     contato = _contato(db, membro, contact_id)
     contato.opted_out_at = contato.opted_out_at or utcnow()
     db.commit()
@@ -443,7 +463,7 @@ def descadastrar(contact_id: int, db: Session = Depends(get_db),
 @router.delete("/{contact_id}/opt-out")
 def recadastrar(contact_id: int, db: Session = Depends(get_db),
                 membro: Member = Depends(membro_atual)):
-    contato = _contato(db, membro, contact_id, editar=True)
+    contato = _contato(db, membro, contact_id, "edit")
     contato.opted_out_at = None
     db.commit()
     return _saida(db, contato)

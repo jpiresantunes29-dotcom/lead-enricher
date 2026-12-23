@@ -16,6 +16,7 @@ from routers.deals import membro_atual
 from services import ai_insights, crypto, instalacao
 from services.crm import webhook as crm_webhook
 from services.empresas import empresa_visivel
+from services.permissoes import conferir_empresa
 from services import email_verifier
 from services.providers import hunter
 
@@ -94,6 +95,8 @@ def ai_summary(
                 lead.ai_summary = guardado
                 db.commit()
             return {"summary": guardado, "cached": True}
+    if lead.ai_summary:
+        conferir_empresa(db, user_id, lead)
 
     if not ai_insights.is_configured():
         raise HTTPException(status_code=503, detail="A IA não está configurada neste servidor.")

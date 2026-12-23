@@ -29,7 +29,7 @@ PADROES = {
     "source": ("Indicação", "Site", "Feira"),
 }
 #: Valores que o próprio sistema grava: valem mesmo fora da lista.
-DO_SISTEMA = {"lost_reason": (), "source": ("manual", "Importação")}
+DO_SISTEMA = {"lost_reason": (), "source": ("manual", "Importação", "Lusha", "Receita Federal")}
 #: Onde cada lista é usada, e o nome do campo na tela e na rota.
 COLUNAS = {"lost_reason": (Deal.lost_reason,), "source": (Contact.source, Deal.source)}
 CAMPOS = {"lost_reason": "reason", "source": "source"}

@@ -1,6 +1,13 @@
 /* Funil de negócios: quadro (#negocios) e detalhe (#negocio-ID).
    Usa de app.js: authFetch, esc, nav, logoHtml e loadLeadIntoView; de tags.js: etiquetas,
-   responsável e a confirmação das ações em lote. */
+   responsável e a confirmação das ações em lote.
+
+   Para abrir o formulário de outra tela: openDealForm({lead:{id,name}}) já traz a empresa
+   escolhida e openDealForm({contact:{id,name,email,phone,lead}}) já traz a pessoa. Ao salvar,
+   vai para a ficha do negócio criado. Sem nada, a pessoa procura ou cria os dois na janela.
+
+   E-mail e arquivos são de outros arquivos e podem faltar: window.renderEmails,
+   window.openEmailComposer e window.renderDealFiles. */
 
 const DEAL_STATUS={open:'Abertos',won:'Ganhos',lost:'Perdidos'};
 let _dealStatus='open';
@@ -10,6 +17,13 @@ const DEAL_NOFILTER={q:'',min:'',max:'',attention:'',tag:'',owner:'',adv:null};
 let _dealFilter={...DEAL_NOFILTER};
 let _dealSel=new Set();
 let _dealSort={campo:'',asc:true};
+/* O que a pessoa pode, segundo o papel dela. Se falhar, a tela oferece e o servidor decide. */
+async function dealImportButton(){
+  const botao=document.getElementById('btn-import-deals');
+  if(!botao)return;
+  try{botao.hidden=(await funnelApi('/api/roles/me')).permissions['deals.import']===false;}catch(_){}
+}
+
 let _board=null;
 let _deal=null;
 /* Cada carga recebe um número: resposta que chega depois de outra mais nova é
@@ -55,6 +69,7 @@ async function funnelApi(url,method='GET',body){
     :'Não foi possível concluir. Tente de novo.');
   erro.status=resp.status;
   const d=j?.detail;
+  erro.credits=d?.credits;
   erro.duplicates=d?.duplicates||(d?.duplicate?[{kind:'contact',...d.duplicate}]:null);
   throw erro;
 }
@@ -89,6 +104,7 @@ async function loadDeals(silencioso=false){
   const carga=++_dealsCarga;
   const body=document.getElementById('negocios-body');
   _deal=null;
+  if(!silencioso)dealImportButton();
   if(!silencioso){dealNotice('');body.innerHTML=_dealSkeleton;}
   const f=_dealFilter,p=new URLSearchParams({status:_dealStatus});
   if(_dealPipe)p.set('pipeline_id',_dealPipe);
@@ -228,7 +244,7 @@ function dealBoard(){
         <div class="kb-col-desc">${dealMoney(total)} · ${s.win_probability}% de chance</div></div>
       ${itens.length?`<ul class="kb-cards">${itens.map(n=>dealCard(n,pipeline.stages)).join('')}</ul>`
         :'<div class="kb-empty">Nenhum negócio aqui</div>'}
-      ${_dealStatus==='open'?`<button type="button" class="kb-add" onclick="openDealForm({stageId:${s.id}})">+ Criar negócio</button>`:''}
+      ${_dealStatus==='open'&&_board.can_create!==false?`<button type="button" class="kb-add" onclick="openDealForm({stageId:${s.id}})">+ Criar negócio</button>`:''}
     </section>`;
   }).join('')}</div></div>`;
 }
@@ -259,7 +275,7 @@ function dealList(){
     <button type="button" class="btn-outline" onclick="openBulk('set_owner')">Trocar responsável</button>
     <button type="button" class="btn-outline" onclick="openBulk('add_tags')">Adicionar etiquetas</button>
     <button type="button" class="btn-outline" onclick="openBulk('remove_tags')">Tirar etiquetas</button>
-    <button type="button" class="btn-outline deal-danger" onclick="openBulk('delete')">Excluir</button></div>`:'';
+    ${_board.can_bulk_delete?'<button type="button" class="btn-outline deal-danger" onclick="openBulk(\'delete\')">Excluir</button>':''}</div>`:'';
   if(!linhas.length)return '<div class="panel"><div class="muted-box">Nenhum negócio nesta lista.</div></div>';
   return `${acoes}<div class="panel tbl-scroll" tabindex="0" role="region" aria-label="Lista de negócios"><table class="lead-tbl deal-tbl">
     <thead><tr><th><input type="checkbox" aria-label="Selecionar todos" ${n===linhas.length?'checked':''} onchange="toggleDeal(null,this.checked)"></th>
@@ -358,6 +374,7 @@ async function moveDeal(id,para){
 async function loadDeal(id,silencioso=false){
   const carga=++_dealsCarga;
   const body=document.getElementById('negocios-body');
+  if(!silencioso)dealImportButton();
   if(!silencioso){dealNotice('');body.innerHTML=_dealSkeleton;}
   try{
     const [dados]=await Promise.all([dealApi('/'+id),loadChoices(silencioso)]);
@@ -375,7 +392,8 @@ async function loadDeal(id,silencioso=false){
 function dealEventText(ev){
   const d=ev.detail||{};
   if(ev.kind==='quote')return d.action==='viewed'?`O cliente abriu o orçamento nº ${d.number}`:`${d.by} ${d.action==='approved'?'aprovou':'recusou'} o orçamento nº ${d.number}`;
-  if(ev.kind==='created')return `Negócio criado em ${d.stage||'uma etapa'}`;
+  if(ev.kind==='file')return `Arquivo ${d.name} ${d.action==='removed'?'excluído':'adicionado'}`;
+  if(ev.kind==='created')return d.copied_from?`Negócio criado a partir de “${d.copied_from}”`:`Negócio criado em ${d.stage||'uma etapa'}`;
   if(ev.kind==='moved')return `Mudou de ${d.from} para ${d.to}`;
   if(ev.kind==='won')return 'Negócio ganho';
   if(ev.kind==='lost')return `Negócio perdido: ${d.reason}`;
@@ -387,6 +405,7 @@ function dealEventText(ev){
   if(d.expected_close){const[a,b]=d.expected_close.map(v=>v?dealDay(v):'sem data');partes.push(`a previsão de ${a} para ${b}`);}
   if(d.source){const[a,b]=d.source.map(v=>v?`“${v}”`:'não informada');partes.push(`a origem de ${a} para ${b}`);}
   if(d.custom?.length)partes.push(d.custom.join(', '));
+  if(d.company){const[a,b]=d.company.map(v=>v?`“${v}”`:'sem empresa');partes.push(`a empresa de ${a} para ${b}`);}
   if(d.contact_id)partes.push(d.contact_id[1]?'a pessoa de contato':'o negócio, retirando a pessoa de contato');
   return 'Alterou '+(partes.join(' e ')||'o negócio');
 }
@@ -400,11 +419,24 @@ function dealLocal(d){return new Date(d-d.getTimezoneOffset()*60000).toISOString
 function dealComposer(){
   const amanha=new Date();amanha.setDate(amanha.getDate()+1);amanha.setHours(9,0,0,0);
   return `<form class="deal-composer" novalidate onsubmit="event.preventDefault();addDealActivity(this)">
-    <div class="deal-bar"><label>Registrar<select name="type" onchange="this.form.elements.due.closest('label').hidden=this.value==='note'">
+    <div class="deal-bar"><label>Registrar<select name="type" onchange="dealComposerType(this.form)">
       ${Object.entries(DEAL_ACT).map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
-      <label hidden>Quando<input name="due" type="datetime-local" value="${dealLocal(amanha)}"></label></div>
+      <label hidden>Quando<input name="due" type="datetime-local" value="${dealLocal(amanha)}"></label>
+      <label hidden>Quem faz<select name="assignee">${dealAssignees()}</select></label></div>
+    <div data-so-tarefa hidden>${participantsField([])}</div>
     <label>Texto<textarea name="notes" rows="3" maxlength="5000" placeholder="O que aconteceu ou o que precisa ser feito"></textarea></label>
     <div><button type="submit" class="btn-outline">Adicionar</button></div></form>`;
+}
+
+function dealAssignees(){
+  const dono=_deal.owner,equipe=_team||[];
+  return [...(equipe.some(m=>m.id===dono.id)?[]:[dono]),...equipe].map(m=>
+    `<option value="${esc(m.id)}"${m.id===dono.id?' selected':''}>${esc(m.name)}${m.id===dono.id?' (responsável)':''}</option>`).join('');
+}
+
+function dealComposerType(form){
+  for(const campo of ['due','assignee'])form.elements[campo].closest('label').hidden=form.elements.type.value==='note';
+  form.querySelector('[data-so-tarefa]').hidden=form.elements.type.value==='note';
 }
 
 async function addDealActivity(form){
@@ -413,6 +445,8 @@ async function addDealActivity(form){
   if(type!=='note'){
     if(!f.due.value){dealNotice('Escolha a data e a hora.',true);f.due.focus();return;}
     corpo.due_at=new Date(f.due.value).toISOString();
+    if(f.assignee.value!==_deal.owner.id)corpo.assignee_id=f.assignee.value;
+    corpo.participant_ids=readParticipants(form);
   }else if(!f.notes.value.trim()){dealNotice('Escreva a nota antes de salvar.',true);f.notes.focus();return;}
   botao.disabled=true;
   try{
@@ -433,18 +467,43 @@ async function dealTask(id,corpo,aviso){
   }catch(e){dealFail(e);}
 }
 
-function openDealReschedule(id){
+/* Mesma hora, em outro dia a contar de hoje. */
+function dealPostponed(quando,dias=1){
+  const h=new Date(quando),d=new Date();
+  d.setDate(d.getDate()+dias);
+  d.setHours(h.getHours(),h.getMinutes(),0,0);
+  return d;
+}
+
+/* Atalhos do Reagendar: trocam só o dia do campo de data ao lado. */
+const dealQuickDates=()=>`<div class="deal-actions" role="group" aria-label="Atalhos de data">${[['Amanhã',1],['Em 3 dias',3],['Em 1 semana',7]].map(([t,n])=>
+  `<button type="button" class="btn-outline" onclick="dealQuickDate(this,${n})">${t}</button>`).join('')}</div>`;
+
+function dealQuickDate(botao,dias){
+  const campo=botao.closest('form').querySelector('input[type="datetime-local"]');
+  campo.value=dealLocal(dealPostponed(campo.value||new Date(),dias));
+  campo.focus();
+}
+
+async function dealPostpone(id){
+  const antes=_deal.activities.find(x=>x.id===id).due_at,quando=dealPostponed(antes);
+  const mudar=(due_at,aviso,desfazer)=>funnelApi('/api/activities/'+id,'PATCH',{due_at})
+    .then(()=>loadDeal(_deal.id,true)).then(()=>dealNotice(aviso,false,desfazer)).catch(dealFail);
+  await mudar(quando.toISOString(),`Adiada para ${dealWhen(quando)}.`,()=>mudar(antes,'Data anterior de volta.',null));
+}
+
+async function dealNoAnswer(id){
+  try{
+    const r=await funnelApi(`/api/activities/${id}/attempt`,'POST',{});
+    await loadDeal(_deal.id,true);
+    dealNotice(`Sem resposta. Próxima tentativa em ${dealWhen(r.next.due_at)}.`);
+    if(typeof loadTodayFollowupsCount==='function')loadTodayFollowupsCount();
+  }catch(e){dealFail(e);}
+}
+
+function editDealTask(id){
   const a=_deal.activities.find(x=>x.id===id);
-  dealDialog({
-    titulo:'Reagendar',acao:'Salvar',
-    campos:`<label>Nova data<input name="due" type="datetime-local" required autofocus value="${dealLocal(new Date(a.due_at))}"></label>`,
-    enviar:async form=>{
-      const v=form.elements.due.value;
-      if(!v)throw _campoInvalido('due','Escolha a data e a hora.');
-      await funnelApi('/api/activities/'+id,'PATCH',{due_at:new Date(v).toISOString()});
-      await loadDeal(_deal.id,true);
-    },
-  });
+  if(a)openActivityEdit(a,()=>loadDeal(_deal.id,true));
 }
 
 function openDealActivityDelete(id){
@@ -461,27 +520,95 @@ function dealTasks(n){
   return `<ul class="deal-events">${abertas.map(a=>{
     const atraso=new Date(a.due_at)<new Date();
     return `<li><span><strong>${DEAL_ACT[a.type]||a.type}</strong>${a.notes?`: ${esc(a.notes)}`:''}
-      <span class="deal-flag ${atraso?'atraso':''}">${atraso?'Atrasada: ':''}${dealWhen(a.due_at)}</span></span>
-      ${n.can_edit?`<span class="deal-row-act"><button type="button" class="btn-link" onclick="dealTask(${a.id},{completed:true},'Tarefa concluída.')">Concluir</button>
-        <button type="button" class="btn-link" onclick="openDealReschedule(${a.id})">Reagendar</button>
-        <button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${a.id})">Excluir</button></span>`:''}</li>`;
+      <span class="deal-flag ${atraso?'atraso':''}">${atraso?'Atrasada: ':''}${dealWhen(a.due_at)}</span>
+      ${a.owner&&a.owner.id!==n.owner.id?`<span class="deal-flag">Com ${esc(a.owner.name)}</span>`:''}
+      ${a.participants?.length?`<span class="deal-flag">${esc(participantsText(a))}</span>`:''}</span>
+      ${n.can_edit||a.mine?`<span class="deal-row-act"><button type="button" class="btn-link" onclick="dealTask(${a.id},{completed:true},'Tarefa concluída.')">Concluir</button>
+        <button type="button" class="btn-link" onclick="dealNoAnswer(${a.id})">Sem resposta</button>
+        <button type="button" class="btn-link" aria-label="Adiar para amanhã" onclick="dealPostpone(${a.id})">Amanhã</button>
+        <button type="button" class="btn-link" onclick="editDealTask(${a.id})">Editar</button>
+        ${n.can_edit?`<button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${a.id})">Excluir</button>`:''}</span>`:''}</li>`;
   }).join('')}</ul>`;
 }
 
-/* Eventos, notas e tarefas concluídas numa linha do tempo só. */
-function dealTimeline(n){
-  return [
-    ...n.events.map(ev=>({quando:ev.created_at,texto:esc(dealEventText(ev))})),
-    ...n.activities.filter(a=>a.type==='note'||a.completed_at).map(a=>({
-      quando:a.completed_at||a.created_at,id:a.id,
-      texto:`<strong>${a.type==='note'?'Nota':`${DEAL_ACT[a.type]||a.type}: concluída`}</strong>${a.notes?`<br><span class="deal-note">${esc(a.notes)}</span>`:''}`})),
-  ].sort((a,b)=>new Date(b.quando)-new Date(a.quando)).map(i=>`<li><span>${i.texto}</span>
-    <span class="deal-row-act"><time datetime="${esc(i.quando)}">${dealWhen(i.quando)}</time>
-    ${i.id&&n.can_edit?`<button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${i.id})">Excluir</button>`:''}</span></li>`).join('');
+/* ══════ LINHA DO TEMPO ══════ */
+const DEAL_LINHA={'':'Tudo',note:'Notas',activity:'Atividades',change:'Mudanças',quote:'Orçamentos',email:'E-mails',whatsapp:'WhatsApp',file:'Arquivos'};
+let _dealLinha={id:null,tipo:'',itens:null,mais:false};
+let _dealLinhaCarga=0;
+
+const _linhaTexto=t=>t?`<br><span class="deal-note">${esc(t)}</span>`:'';
+
+function _linhaItem(i){
+  if(i.type==='note')return `<strong>Nota</strong>${_linhaTexto(i.text)}`;
+  if(i.type==='activity')return `<strong>${esc(DEAL_ACT[i.kind]||i.kind)}: ${esc((ATV_RESULTADOS[i.outcome]||'concluída').toLowerCase())}</strong>${_linhaTexto(i.text)}`;
+  if(i.type==='email'){
+    const saiu=i.direction==='out';
+    return `<strong>${!saiu?'E-mail recebido de':i.status==='failed'?'E-mail não enviado para':'E-mail enviado para'} ${esc(saiu?i.to:i.from)}</strong>${_linhaTexto(i.subject||'(sem assunto)')}`;
+  }
+  if(i.type==='whatsapp')return `<strong>Conversa no WhatsApp com ${esc(i.name||contactPhone(i.phone))}</strong>${_linhaTexto(i.text)}
+    <br><button type="button" class="btn-link" onclick="openDealConversation(${Number(i.ref)})">Abrir conversa</button>`;
+  if(i.kind==='quote_created')return `<a class="btn-link" href="#orcamento-${Number(i.quote_id)}">Orçamento nº ${Number(i.number)}</a> criado, ${dealMoney(i.total_cents)} ${quoteFlag(i.status)}`;
+  return esc(dealEventText(i))+(i.file_id&&typeof downloadDealFile==='function'
+    ?` <button type="button" class="btn-link" data-nome="${esc(i.detail.name)}" onclick="downloadDealFile(${Number(_deal.id)},${Number(i.file_id)},this.dataset.nome,this)">Baixar</button>`:'');
+}
+
+function _linhaLista(){
+  const {itens,mais,tipo}=_dealLinha;
+  if(!itens)return '<div aria-hidden="true"><div class="deal-skel curto"></div><div class="deal-skel curto"></div></div><p class="sr-only" role="status">Carregando histórico…</p>';
+  if(!itens.length)return `<p class="deal-muted">${tipo==='whatsapp'?'Nenhuma conversa desta empresa que você possa ver.':'Nada por aqui ainda.'}</p>`;
+  return `<ol class="deal-events">${itens.map(i=>`<li><span>${_linhaItem(i)}</span>
+    <span class="deal-row-act">${i.author?`<span class="deal-muted">${esc(i.author)}</span>`:''}<time datetime="${esc(i.at)}">${dealWhen(i.at)}</time>
+    ${['note','activity'].includes(i.type)&&_deal.can_edit?`<button type="button" class="btn-link deal-danger" onclick="openDealActivityDelete(${Number(i.ref)})">Excluir</button>`:''}</span></li>`).join('')}</ol>
+    ${mais?'<div class="deal-actions"><button type="button" class="btn-outline" onclick="loadDealTimeline(true)">Mostrar mais</button></div>':''}`;
+}
+
+function dealTimeline(){
+  const {tipo}=_dealLinha;
+  return `<div class="deal-linha-filtros" role="group" aria-label="Filtrar o histórico">${Object.entries(DEAL_LINHA).map(([v,t])=>
+    `<button type="button" class="btn-outline" aria-pressed="${v===tipo}" onclick="setDealTimeline('${v}')">${t}</button>`).join('')}</div>
+    <div id="deal-linha">${_linhaLista()}</div>`;
+}
+
+function setDealTimeline(tipo){
+  _dealLinha={id:_deal.id,tipo,itens:null,mais:false};
+  document.getElementById('deal-historico').innerHTML=dealTimeline();
+  document.querySelector('.deal-linha-filtros [aria-pressed="true"]')?.focus();
+  loadDealTimeline();
+}
+
+async function loadDealTimeline(mais=false){
+  const carga=++_dealLinhaCarga,linha=_dealLinha,alvo=()=>document.getElementById('deal-linha');
+  if(!alvo())return;
+  if(linha.tipo==='email'&&typeof window.renderEmails==='function'){
+    alvo().innerHTML='';
+    window.renderEmails(alvo(),{dealId:linha.id});
+    return;
+  }
+  const p=new URLSearchParams({limit:mais?30:Math.min(100,Math.max(30,linha.itens?.length||0))});
+  if(linha.tipo)p.set('type',linha.tipo);
+  if(mais)p.set('offset',linha.itens.length);
+  try{
+    const r=await dealApi(`/${linha.id}/timeline?${p}`);
+    if(carga!==_dealLinhaCarga||linha!==_dealLinha||!alvo())return;
+    linha.itens=mais?[...linha.itens,...r.items]:r.items;
+    linha.mais=r.has_more;
+    alvo().innerHTML=_linhaLista();
+  }catch(e){
+    if(carga!==_dealLinhaCarga||e.message==='not_authenticated'||!alvo())return;
+    if(linha.itens)dealFail(e);
+    else alvo().innerHTML=`<p class="deal-muted" role="alert">${esc(e.message)} <button type="button" class="btn-link" onclick="loadDealTimeline()">Tentar de novo</button></p>`;
+  }
+}
+
+function openDealConversation(id){
+  _conversaAberta=id;
+  nav('conversas');
 }
 
 function renderDeal(){
   const n=_deal,aberto=n.status==='open';
+  if(_dealLinha.id!==n.id)_dealLinha={id:n.id,tipo:'',itens:null,mais:false};
+  n.next_due_at=n.activities.filter(a=>a.type!=='note'&&!a.completed_at&&a.due_at).map(a=>a.due_at).sort()[0]||null;
   const atual=n.pipeline.stages.findIndex(s=>s.id===n.stage_id);
   const etapas=n.pipeline.stages.map((s,i)=>`<li><button type="button" class="${i<atual?'feita':''}"
     ${i===atual?'aria-current="step"':''} ${aberto&&n.can_edit?'':'disabled'} onclick="moveDeal(${n.id},${s.id})">${esc(s.name)}</button></li>`).join('');
@@ -493,27 +620,55 @@ function renderDeal(){
       <button type="button" class="btn-outline" onclick="openDealLost()">Marcar como perdido</button>
       <button type="button" class="btn-outline" onclick="openDealForm({deal:true})">Editar</button>`
     :'<button type="button" class="btn-primary" onclick="closeDeal(\'open\')">Reabrir negócio</button>')
-    +'<button type="button" class="btn-outline deal-danger" onclick="openDealDelete()">Excluir</button>';
+    +(n.can_create?'<button type="button" class="btn-outline" onclick="duplicateDeal(this)">Duplicar</button>':'')
+    +(n.can_delete?'<button type="button" class="btn-outline deal-danger" onclick="openDealDelete()">Excluir</button>':'');
+  const alertas=dealAlerts(n,n.pipeline.stages[atual]);
+  const contato=[n.contact?'<button type="button" class="btn-outline" onclick="usarModelo({dealId:_deal.id},_deal.contact)">Usar modelo</button>':'',
+    typeof window.openEmailComposer==='function'?'<button type="button" class="btn-outline" onclick="openDealEmail()">Escrever e-mail</button>':''].join('');
   document.getElementById('negocios-body').innerHTML=`
     <a class="btn-link" href="#negocios">Voltar ao funil</a>
     <article class="panel deal-detail">
       <header><h2>${esc(n.title)}</h2><div class="deal-value">${dealMoney(n.value_cents)}</div></header>
       ${n.lead?`<p>Empresa: <button type="button" class="btn-link" onclick="loadLeadIntoView(${n.lead.id})">${esc(n.lead.name)}</button></p>`:'<p class="deal-muted">Sem empresa vinculada</p>'}
-      ${n.contact?`<p>Pessoa: <a class="btn-link" href="#contato-${n.contact.id}">${esc(n.contact.name)}</a>${n.contact.phone?`, ${esc(contactPhone(n.contact.phone))}`:''}</p>`:''}
+      ${n.contact?`<p>Pessoa: ${n.contact.hidden?esc(n.contact.name):`<a class="btn-link" href="#contato-${n.contact.id}">${esc(n.contact.name)}</a>`}${n.contact.phone?`, ${esc(contactPhone(n.contact.phone))}`:''}</p>`:''}
       ${n.expected_close?`<p>${dealForecast(n)}</p>`:''}
       ${n.source?`<p>Origem: ${esc(n.source)}</p>`:''}
       ${ownerAndTags('deal')}
       ${situacao}
+      ${alertas?`<div class="deal-flags">${alertas}</div>`:''}
       <ol class="deal-steps" aria-label="Etapas do funil">${etapas}</ol>
-      ${n.contact?'<div class="deal-actions"><button type="button" class="btn-outline" onclick="usarModelo({dealId:_deal.id},_deal.contact)">Usar modelo</button></div>':''}
+      ${contato?`<div class="deal-actions">${contato}</div>`:''}
       <div class="deal-actions">${acoes}</div>
       ${n.can_edit?dealComposer():''}
       ${typeof dealQuotesHtml==='function'?dealQuotesHtml(n):''}
       ${customFieldsView(n.custom_fields)}
       <h3>Tarefas</h3>${dealTasks(n)}
+      ${typeof window.renderDealFiles==='function'?'<section id="deal-files" aria-label="Arquivos"></section>':''}
       <h3>Histórico</h3>
-      <ol class="deal-events">${dealTimeline(n)}</ol>
+      <section id="deal-historico" aria-label="Histórico">${dealTimeline()}</section>
     </article>`;
+  window.renderDealFiles?.(document.getElementById('deal-files'),{dealId:n.id,onChange:()=>loadDealTimeline()});
+  loadDealTimeline();
+}
+
+function openDealEmail(){
+  // Sem ver a pessoa, o e-mail abre só com o negócio.
+  window.openEmailComposer?.({dealId:_deal.id,contactId:_deal.contact?.hidden?null:_deal.contact?.id||null,leadId:_deal.lead?.id||null});
+}
+
+/* O e-mail entra no histórico e pode criar uma tarefa de retorno. */
+document.addEventListener('email-enviado',async()=>{
+  if(!_deal||!document.querySelector('.view.active #deal-historico'))return;
+  await loadDeal(_deal.id,true);
+  dealNotice('E-mail enviado.');
+});
+
+async function duplicateDeal(botao){
+  botao.disabled=true;
+  try{
+    const novo=await dealApi(`/${_deal.id}/duplicate`,'POST');
+    nav('negocio-'+novo.id);
+  }catch(e){dealFail(e);botao.disabled=false;}
 }
 
 async function closeDeal(status,reason){
@@ -531,7 +686,8 @@ async function closeDeal(status,reason){
 /* <dialog> nativo: prende o foco, fecha com Esc e devolve o foco a quem abriu. */
 const DEAL_DUP={deal:['Negócio aberto','negocio'],contact:['Pessoa','contato'],company:['Empresa','lead']};
 
-function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
+/* `usarRepetido` recebe o cadastro parecido que a pessoa preferiu usar no lugar do novo. */
+function dealDialog({titulo,campos,acao,perigo,enviar,largo,usarRepetido}){
   const dlg=document.getElementById('deal-dialog');
   dlg.classList.toggle('largo',!!largo);
   dlg.innerHTML=`<form method="dialog" novalidate>
@@ -552,9 +708,12 @@ function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
       if(ex.message==='not_authenticated'){dlg.close();return;}
       erro.textContent=ex.message;erro.hidden=false;
       if(ex.duplicates){
-        erro.insertAdjacentHTML('beforeend',`<ul>${ex.duplicates.map(d=>`<li>${DEAL_DUP[d.kind][0]}: <a class="btn-link" href="#${DEAL_DUP[d.kind][1]}-${Number(d.id)}">${esc(d.name)}</a></li>`).join('')}</ul>
+        erro.insertAdjacentHTML('beforeend',`<ul>${ex.duplicates.map((d,i)=>`<li>${DEAL_DUP[d.kind][0]}: ${d.id
+          ?`<a class="btn-link" href="#${DEAL_DUP[d.kind][1]}-${Number(d.id)}">${esc(d.name)}</a>${usarRepetido&&d.kind!=='deal'?` <button type="button" class="btn-link" data-usar="${i}">Usar este cadastro</button>`:''}`
+          :'com outra pessoa da equipe'}</li>`).join('')}</ul>
           <label class="deal-check"><input type="checkbox" name="allow">Cadastrar mesmo assim</label>`);
         erro.querySelectorAll('a').forEach(a=>{a.onclick=()=>dlg.close();});
+        erro.querySelectorAll('[data-usar]').forEach(b=>{b.onclick=()=>{erro.hidden=true;erro.textContent='';usarRepetido(form,ex.duplicates[b.dataset.usar]);};});
       }
       const c=ex.campo&&form.elements[ex.campo];
       if(c){c.closest('details')?.setAttribute('open','');c.setAttribute('aria-invalid','true');c.focus();}
@@ -564,6 +723,101 @@ function dealDialog({titulo,campos,acao,perigo,enviar,largo}){
 }
 
 function _campoInvalido(campo,msg){const e=new Error(msg);e.campo=campo;return e;}
+
+/* ══════ EMPRESA E PESSOA NO FORMULÁRIO ══════ */
+/* Procura primeiro; "Criar" só aparece depois da busca, com o nome já digitado.
+   Cada bloco está procurando, com um cadastro escolhido (data-id) ou com um novo. */
+const DEAL_PICK={
+  lead:{rotulo:'Empresa',busca:'Buscar pelo nome ou site',lista:'companies',grupo:'new_company',novo:'Empresa nova',criar:'como empresa nova',campos:[
+    ['name','Nome da empresa','maxlength="200"'],['domain','Site (opcional)','maxlength="300" placeholder="empresa.com.br"'],
+    ['cnpj','CNPJ (opcional)','maxlength="30"'],['phone','Telefone com DDD (opcional)','type="tel" maxlength="40"']]},
+  contact:{rotulo:'Pessoa',busca:'Buscar pelo nome ou e-mail',lista:'contacts',grupo:'new_contact',novo:'Pessoa nova',criar:'como pessoa nova',campos:[
+    ['name','Nome da pessoa','maxlength="200"'],['job_title','Cargo (opcional)','maxlength="120"'],
+    ['email','E-mail (opcional)','type="email" maxlength="254"'],['phone','Telefone com DDD (opcional)','type="tel" maxlength="40"']]},
+};
+const _pickCarga={lead:0,contact:0};
+let _pickEspera;
+
+const _pickBusca=(tipo,q='')=>`<label><span class="sr-only">${DEAL_PICK[tipo].rotulo}: ${DEAL_PICK[tipo].busca}</span>
+    <input type="search" name="${tipo}_q" maxlength="200" autocomplete="off" value="${esc(q)}" placeholder="${DEAL_PICK[tipo].busca}"
+      oninput="dealPickSearch(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label>
+  <div class="deal-pick-lista" aria-live="polite"></div>`;
+
+/* `criar` falso: na edição só dá para escolher cadastro que já existe. */
+const _pickEscolhido=c=>`<div class="deal-pick-atual"><strong>${esc(c.name||'Sem nome')}</strong>
+  <button type="button" class="btn-link" onclick="dealPickReset(this.closest('[data-pick]'))">Trocar</button></div>`;
+
+const dealPicker=(tipo,c,criar=true)=>`<fieldset class="deal-pick" data-pick="${tipo}"${criar?'':' data-so-escolher'}${c?` data-id="${Number(c.id)}"`:''}>
+  <legend>${DEAL_PICK[tipo].rotulo} (opcional)</legend><div data-pick-corpo>${c?_pickEscolhido(c):_pickBusca(tipo)}</div></fieldset>`;
+
+function _pickMostrar(box,html,id=null){
+  const tipo=box.dataset.pick;
+  _pickCarga[tipo]++;
+  if(id)box.dataset.id=id;else delete box.dataset.id;
+  box.querySelector('[data-pick-corpo]').innerHTML=html;
+}
+
+function dealPickSearch(campo){
+  clearTimeout(_pickEspera);
+  const box=campo.closest('[data-pick]'),tipo=box.dataset.pick,p=DEAL_PICK[tipo],carga=++_pickCarga[tipo];
+  const lista=box.querySelector('.deal-pick-lista'),q=campo.value.trim();
+  if(q.length<2){lista.innerHTML='';return;}
+  const criar='soEscolher' in box.dataset?'':`<button type="button" class="deal-pick-item deal-pick-novo" onclick="dealPickNew(this.closest('[data-pick]'))">Criar “${esc(q)}” ${p.criar}</button>`;
+  _pickEspera=setTimeout(async()=>{
+    let html;
+    try{
+      const achados=(await funnelApi('/api/search?q='+encodeURIComponent(q)))[p.lista];
+      html=achados.map(x=>`<button type="button" class="deal-pick-item" data-nome="${esc(x.name)}" onclick="dealPickChoose(this.closest('[data-pick]'),{id:${Number(x.id)},name:this.dataset.nome})">
+        <span>${esc(x.name)}</span>${x.detail&&x.detail!==x.name?`<small>${esc(x.detail)}</small>`:''}</button>`).join('')
+        ||`<p class="deal-muted">Nenhum cadastro com “${esc(q)}”.</p>`;
+    }catch(e){
+      if(e.message==='not_authenticated')return;
+      html=`<p role="alert">${esc(e.message)}</p>`;
+    }
+    if(carga===_pickCarga[tipo]&&lista.isConnected)lista.innerHTML=html+criar;
+  },250);
+}
+
+/* O negócio sem nome recebe o da empresa. */
+function _pickTitulo(box,nome){
+  const titulo=box.closest('form').elements.title;
+  if(box.dataset.pick==='lead'&&!titulo.value.trim())titulo.value=nome;
+}
+
+function dealPickChoose(box,c){
+  _pickMostrar(box,_pickEscolhido(c),c.id);
+  _pickTitulo(box,c.name||'');
+  box.querySelector('button').focus();
+}
+
+function dealPickReset(box){
+  _pickMostrar(box,_pickBusca(box.dataset.pick));
+  box.querySelector('input').focus();
+}
+
+function dealPickNew(box){
+  const p=DEAL_PICK[box.dataset.pick],nome=box.querySelector('input').value.trim();
+  _pickMostrar(box,`<p><strong>${p.novo}</strong> <button type="button" class="btn-link" onclick="dealPickReset(this.closest('[data-pick]'))">Voltar para a busca</button></p>
+    ${p.campos.map(([campo,texto,extra])=>`<label>${texto}<input name="${p.grupo}.${campo}" autocomplete="off" ${extra}></label>`).join('')}`);
+  box.querySelector(`[name="${p.grupo}.name"]`).value=nome;
+  _pickTitulo(box,nome);
+  box.querySelectorAll('input')[1].focus();
+}
+
+/* {id}, {novo:{...}} ou {} quando ficou vazio. */
+function readDealPick(form,tipo){
+  const box=form.querySelector(`[data-pick="${tipo}"]`),{grupo}=DEAL_PICK[tipo];
+  if(!box)return {};
+  if(box.dataset.id)return {id:Number(box.dataset.id)};
+  const campos=[...box.querySelectorAll(`[name^="${grupo}."]`)];
+  if(campos.length){
+    const novo=Object.fromEntries(campos.map(c=>[c.name.split('.')[1],c.value.trim()]));
+    if(!novo.name)throw _campoInvalido(grupo+'.name','Informe o nome.');
+    return {novo};
+  }
+  if(form.elements[tipo+'_q'].value.trim())throw _campoInvalido(tipo+'_q','Escolha um cadastro da lista, crie um novo ou deixe o campo vazio.');
+  return {};
+}
 
 function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
   const n=deal?_deal:null;
@@ -577,12 +831,11 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
       <label>Previsão de fechamento<input type="date" name="expected_close" min="1900-01-01" max="2200-12-31"
         value="${esc(n?.expected_close||'')}"></label>
       ${catalogField('source',{name:'source',label:'Origem do negócio',placeholder:'Ex.: indicação, feira, site',vazio:'Não informada',value:n?.source||''})}
-      ${n?'':lead?`<p>Empresa: <strong>${esc(lead.name)}</strong></p>`
-        :`<div>${companyField(contact?.lead)}${newRecord('new_company','Cadastrar empresa nova','lead',[
-          ['name','Nome da empresa','maxlength="200"'],['domain','Site (opcional)','maxlength="300" placeholder="empresa.com.br"']])}</div>`}
-      <div>${personField(n?n.contact:contact)}${n||contact?'':newRecord('new_contact','Cadastrar pessoa nova','contact',[
-        ['name','Nome da pessoa','maxlength="200"'],['email','E-mail','type="email" maxlength="254"'],['phone','Telefone com DDD','type="tel" maxlength="40"']])}</div>
+      ${n?dealPicker('lead',n.lead,false):lead?`<p>Empresa: <strong>${esc(lead.name)}</strong></p>`
+        :dealPicker('lead',contact?.lead)}
+      ${n?dealPicker('contact',n.contact,false):dealPicker('contact',contact)}
       ${n?customFieldsHtml(n.custom_fields):customFieldsSlot('deal')}`,
+    usarRepetido:(form,d)=>dealPickChoose(form.querySelector(`[data-pick="${d.kind==='company'?'lead':'contact'}"]`),d),
     enviar:async form=>{
       const title=form.elements.title.value.trim(),cents=parseMoney(form.elements.value.value);
       if(!title)throw _campoInvalido('title','Dê um nome ao negócio.');
@@ -590,16 +843,17 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
       const previsao=form.elements.expected_close;
       if(!previsao.validity.valid)throw _campoInvalido('expected_close','Data inválida.');
       const expected_close=previsao.value,source=form.elements.source.value.trim();
-      const new_company=readNewRecord(form,'new_company'),new_contact=readNewRecord(form,'new_contact');
-      const contact_id=new_contact?null:chosenPerson(form),custom=readCustomFields(form);
+      const custom=readCustomFields(form);
       if(n){
-        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,contact_id,expected_close,source,custom});
+        await dealApi('/'+n.id,'PATCH',{title,value_cents:cents,lead_id:readDealPick(form,'lead').id||null,
+          contact_id:readDealPick(form,'contact').id||null,expected_close,source,custom});
         await loadDeal(n.id,true);
         return;
       }
       const allow_duplicate=!!form.elements.allow?.checked;
-      const lead_id=lead?lead.id:new_company?null:Number(form.elements.lead.value)||null;
-      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id,contact_id,new_company,new_contact,allow_duplicate,custom,expected_close,source,
+      const empresa=lead?{id:lead.id}:readDealPick(form,'lead'),pessoa=readDealPick(form,'contact');
+      const novo=await dealApi('','POST',{title,value_cents:cents,lead_id:empresa.id||null,contact_id:pessoa.id||null,
+        new_company:empresa.novo||null,new_contact:pessoa.novo||null,allow_duplicate,custom,expected_close,source,
         stage_id:stageId||(!lead&&!contact&&_board?_board.pipeline.stages[0].id:null)});
       if(lead||contact||_deal||location.hash!=='#negocios'){nav('negocio-'+novo.id);return;}
       _dealStatus='open';
@@ -607,7 +861,6 @@ function openDealForm({stageId=null,deal=false,lead=null,contact=null}={}){
       dealNotice('Negócio criado.');
     },
   });
-  loadCompanies();
 }
 
 const dealReasonField=()=>catalogField('lost_reason',{name:'reason',label:'Motivo',maximo:300,placeholder:'Escolha ou escreva',foco:true});

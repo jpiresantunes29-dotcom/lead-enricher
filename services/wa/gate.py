@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from models.database import (
     AI_ACTIVE, AI_PAUSED, HUMAN_HANDOFF, Conversation, Lead, RELATIONSHIP_LEAD, utcnow,
 )
+from services.consentimentos import telefone_recusado
 from services.people import optout
 
 logger = logging.getLogger(__name__)
@@ -363,7 +364,8 @@ def can_start(db: Session, lead: Lead, phone_e164: str,
         return Decision(False, DENY_LEAD_MISSING)
     if lead.relationship != RELATIONSHIP_LEAD:
         return Decision(False, DENY_NOT_A_LEAD)
-    if optout.is_blocked(db, "phone", phone_e164):
+    if (optout.is_blocked(db, "phone", phone_e164)
+            or telefone_recusado(db, lead.org_id, phone_e164, respondendo=False)):
         return Decision(False, DENY_OPTED_OUT)
 
     if conversation is not None:
@@ -418,7 +420,8 @@ def can_send(db: Session, conversation: Conversation,
         return Decision(False, DENY_NOT_A_LEAD)
     if conversation.ai_status != AI_ACTIVE:
         return Decision(False, DENY_AI_NOT_ACTIVE)
-    if optout.is_blocked(db, "phone", conversation.phone_e164):
+    if (optout.is_blocked(db, "phone", conversation.phone_e164)
+            or telefone_recusado(db, lead.org_id, conversation.phone_e164, respondendo=True)):
         return Decision(False, DENY_OPTED_OUT)
     if not _janela_aberta(conversation, agora):
         return Decision(False, DENY_WINDOW_CLOSED)

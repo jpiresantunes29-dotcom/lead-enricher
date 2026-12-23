@@ -10,12 +10,13 @@ from services.campos import ErroDeCampo, valores_da_linha
 from services.contatos import (
     AVISO_BLOQUEIO, DadosDoContato, chaves_de_duplicado, nome_comparavel, novo_contato,
 )
-from services.empresas import visiveis
+from services.historico_importacoes import registrar
 # A leitura da planilha, os limites e as proteções são os da importação de empresas.
 from services.importer import (
     MAX_ROWS, SpreadsheetError, _normalize_header, parse_spreadsheet,
 )
 from services.people import optout
+from services.permissoes import condicao_de_empresas
 
 APELIDOS = {
     "name": ("nome", "nome completo", "pessoa", "contato", "name", "full name"),
@@ -87,7 +88,7 @@ def _empresas(db: Session, membro: Member) -> dict:
     achadas = {}
     for id_, nome, dominio in (
         db.query(Lead.id, Lead.company_name, Lead.domain)
-        .filter(visiveis(membro.user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
+        .filter(condicao_de_empresas(membro), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
         .order_by(Lead.id)
     ):
         for chave in (nome, dominio):
@@ -108,7 +109,8 @@ def _chaves_da_linha(dados: DadosDoContato) -> set:
 
 
 def importar(db: Session, membro: Member, linhas: list, colunas: dict,
-             base_legal: str, pular_repetidos: bool, personalizados: list = ()) -> dict:
+             base_legal: str, pular_repetidos: bool, personalizados: list = (),
+             arquivo: str = "") -> dict:
     conferir_origem = conferidor(db, membro.org_id, "source")
     empresas = _empresas(db, membro) if "company" in colunas else {}
     validas, erros, sem_empresa = [], [], 0
@@ -160,6 +162,9 @@ def importar(db: Session, membro: Member, linhas: list, colunas: dict,
         novos.append(novo)
 
     db.add_all(novos)
+    db.flush()
+    if novos:
+        registrar(db, membro, "contact", arquivo, {"contact": novos})
     db.commit()
     return {"created": len(novos), "skipped": pulados, "company_not_found": sem_empresa,
             "errors": sorted(erros, key=lambda e: e["row"])}

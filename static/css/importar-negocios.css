@@ -1,0 +1,15 @@
+/* ── Conferência das linhas ── */
+.contact-preview .imp-nome{max-width:32ch;overflow:hidden;text-overflow:ellipsis}
+
+/* ── Histórico ── */
+.imp-lista{list-style:none;margin:0;padding:0 var(--space-4)}
+.imp-lista li{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-3);padding:var(--space-3) 0}
+.imp-lista li+li{border-top:1px solid var(--border)}
+.imp-info{min-width:0;overflow-wrap:anywhere}
+.imp-info p{margin:var(--space-1) 0 0;color:var(--text-2)}
+.imp-lista button{flex-shrink:0}
+.imp-hist :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+@media (max-width:600px){
+  .imp-lista li{flex-direction:column}
+}

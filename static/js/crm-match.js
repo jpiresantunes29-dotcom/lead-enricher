@@ -54,7 +54,8 @@ function _crmHtml(d){
   }else if(d.falhas.length){
     tom='duvida';
     titulo='<strong>Não consegui consultar.</strong> Ainda não dá para saber se a empresa é de alguém.';
-  }else titulo='<strong>Não achamos esta empresa</strong> '+(d.crm_conectado?'na equipe nem no CRM.':'na base da equipe.');
+  }else titulo=d.crm_conectado?'<strong>Não achamos esta empresa</strong> com outra pessoa da equipe nem no CRM.'
+    :'<strong>Nenhum cadastro repetido</strong> na equipe.';
   const falhas=d.falhas.map(f=>`<li>${esc(f.mensagem)}${f.conectado_por?` (conexão de ${esc(f.conectado_por)})`:''}</li>`).join('');
   const quando=d.consultado_em?`CRM consultado em ${new Date(d.consultado_em).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}.`
     :(d.crm_conectado?'':'Nenhum CRM conectado. Conecte em Configurações, Integrações.');

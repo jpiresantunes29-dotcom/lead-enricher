@@ -1,0 +1,17 @@
+{% extends "publica.html" %}
+{% block titulo %}{% if achou %}Descadastro de e-mails{% else %}Link não encontrado{% endif %}{% endblock %}
+{% block conteudo %}
+<div class="pub-cartao">
+  {% if not achou %}
+  <h1>Link não encontrado</h1>
+  <p class="pub-sub">Confira se o endereço está completo, como veio no e-mail.</p>
+  {% elif saiu %}
+  <h1>Pronto, você saiu da lista</h1>
+  <p role="status">{{ empresa }} não vai mais enviar e-mails por aqui para {{ endereco }}.</p>
+  {% else %}
+  <h1>Parar de receber e-mails?</h1>
+  <p class="pub-sub">{{ empresa }} deixa de enviar e-mails por aqui para {{ endereco }}.</p>
+  <form method="post"><button type="submit" class="pub-btn">Não quero mais receber</button></form>
+  {% endif %}
+</div>
+{% endblock %}

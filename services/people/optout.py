@@ -26,6 +26,7 @@ from sqlalchemy import String, cast, null
 from sqlalchemy.orm import Session
 
 from models.database import OptOut, utcnow
+from services.phone_normalizer import normalize_input
 
 KINDS = ("email", "phone", "linkedin")
 
@@ -45,6 +46,9 @@ def normalize(kind: str, value: str) -> Optional[str]:
     if kind == "email":
         return value if "@" in value else None
     if kind == "phone":
+        # Sem o +55 o número digitado à mão não bateria com o que está no cadastro.
+        if numero := normalize_input(value):
+            return numero["e164"]
         digits = re.sub(r"\D", "", value)
         return f"+{digits}" if digits else None
     if kind == "linkedin":
@@ -59,6 +63,17 @@ def hash_value(kind: str, value: str) -> Optional[str]:
     if not canonical:
         return None
     return hashlib.sha256(f"{kind}:{canonical}".encode("utf-8")).hexdigest()
+
+
+def _hashes(kind: str, value: str) -> List[str]:
+    """O hash de hoje e, para telefone do Brasil, o de pedidos antigos gravados sem o 55."""
+    canonical = normalize(kind, value)
+    if not canonical:
+        return []
+    formas = [canonical]
+    if kind == "phone" and canonical.startswith("+55"):
+        formas.append(f"+{canonical[3:]}")
+    return [hashlib.sha256(f"{kind}:{f}".encode("utf-8")).hexdigest() for f in formas]
 
 
 def register(db: Session, kind: str, value: str, reason: Optional[str] = None,
@@ -168,12 +183,12 @@ def confirm_request(db: Session, token: str) -> Optional[Tuple[str, int]]:
 
 
 def is_blocked(db: Session, kind: str, value: str) -> bool:
-    digest = hash_value(kind, value)
-    if not digest:
+    digests = _hashes(kind, value)
+    if not digests:
         return False
     return (
         db.query(OptOut.id)
-        .filter(OptOut.value_hash == digest, OptOut.status == STATUS_CONFIRMED)
+        .filter(OptOut.value_hash.in_(digests), OptOut.status == STATUS_CONFIRMED)
         .first()
         is not None
     )
@@ -181,19 +196,19 @@ def is_blocked(db: Session, kind: str, value: str) -> bool:
 
 def blocked_hashes(db: Session, pairs: Iterable[tuple]) -> set:
     """
-    Consulta em lote. `pairs` = [(kind, value), ...] → set dos hashes bloqueados.
+    Consulta em lote. `pairs` = [(kind, value), ...] → set dos `hash_value` bloqueados.
     Uma query só, para não multiplicar round-trips durante um reveal.
     """
-    digests = {}
+    digests: dict = {}
     for kind, value in pairs:
-        digest = hash_value(kind, value)
-        if digest:
-            digests[digest] = (kind, value)
+        formas = _hashes(kind, value)
+        for forma in formas:
+            digests.setdefault(forma, set()).add(formas[0])
     if not digests:
         return set()
     rows = db.query(OptOut.value_hash).filter(
         OptOut.value_hash.in_(list(digests)), OptOut.status == STATUS_CONFIRMED).all()
-    return {r[0] for r in rows}
+    return {atual for (achado,) in rows for atual in digests[achado]}
 
 
 def purge(db: Session, kind: str, value: str) -> int:
@@ -230,11 +245,13 @@ def purge(db: Session, kind: str, value: str) -> int:
             removed += db.query(PersonPhone).filter(
                 PersonPhone.person_id == person.id
             ).delete(synchronize_session=False)
-    if kind in ("email", "phone"):
+    if kind in ("email", "phone", "linkedin"):
+        # O contato pago guarda o perfil do LinkedIn dentro do próprio dado.
+        trecho = f'"linkedin_slug": "{canonical}"' if kind == "linkedin" else canonical
         removed += db.query(Reveal).filter(
-            cast(Reveal.contacts, String).contains(canonical, autoescape=True)
+            cast(Reveal.contacts, String).contains(trecho, autoescape=True)
         ).update({Reveal.contacts: null()}, synchronize_session=False)
-    elif person:
+    if kind == "linkedin" and person:
         removed += db.query(Reveal).filter(
             Reveal.person_id == person.id, Reveal.contacts.isnot(None)
         ).update({Reveal.contacts: null()}, synchronize_session=False)
@@ -269,3 +286,38 @@ def filter_contacts(db: Session, emails: List[str], phones: List[str],
         "phones": [p for p in phones if hash_value("phone", p) not in blocked],
         "person_blocked": False,
     }
+
+
+# ── Saída de uma organização só ────────────────────────────────
+def _hash_da_organizacao(org_id: str, valor: str, tipo: str) -> Optional[str]:
+    canonical = normalize(tipo, valor)
+    if not canonical:
+        return None
+    return hashlib.sha256(f"{tipo}_org:{org_id}:{canonical}".encode("utf-8")).hexdigest()
+
+
+def sair_da_organizacao(db: Session, org_id: str, valor: str, tipo: str = "email") -> None:
+    """
+    A pessoa não quer mais contato desta organização por este e-mail ou
+    telefone; as outras não são afetadas. Fica por hash para valer mesmo que o cadastro dela seja apagado e
+    criado de novo. Não commita.
+    """
+    digest = _hash_da_organizacao(org_id, valor, tipo)
+    if not digest:
+        return
+    row = db.query(OptOut).filter(OptOut.value_hash == digest).first()
+    if row is None:
+        db.add(OptOut(kind=f"{tipo}_org", value_hash=digest, status=STATUS_CONFIRMED,
+                      confirmed_at=utcnow(),
+                      source="link_do_email" if tipo == "email" else "interno"))
+    else:
+        row.confirmed_at = utcnow()
+
+
+def saiu_da_organizacao(db: Session, org_id: str, valor: str, tipo: str = "email"):
+    """Quando a pessoa saiu, ou None."""
+    digest = _hash_da_organizacao(org_id, valor, tipo)
+    quando = digest and db.query(OptOut.confirmed_at).filter(OptOut.value_hash == digest).scalar()
+    if quando and quando.tzinfo is None:
+        quando = quando.replace(tzinfo=UTC)
+    return quando or None

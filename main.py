@@ -26,10 +26,11 @@ from routers import (
     companies, company_page, my_work,
 )
 from routers import enrichment, leads, auth, export, activities, dashboard, integrations, crm_config
-from routers import batch, extension, internal, privacy
+from routers import batch, credits, deal_files, email_box, extension, internal, lgpd, people_search, privacy, prospect, queues, wa_templates
 from routers import contacts as contacts_router
 from routers import tags as tags_router
 from routers import team as team_router
+from routers import roles as roles_router
 from routers import home as home_router
 from routers import catalog as catalog_router
 from routers import custom_fields as custom_fields_router
@@ -257,9 +258,11 @@ app.include_router(export.router)
 app.include_router(activities.router)
 app.include_router(cadence_router.router)
 app.include_router(deals_router.router)
+app.include_router(deal_files.router)
 app.include_router(contacts_router.router)
 app.include_router(tags_router.router)
 app.include_router(team_router.router)
+app.include_router(roles_router.router)
 app.include_router(home_router.router)
 app.include_router(filters_router.router)
 app.include_router(products_router.router)
@@ -270,13 +273,19 @@ app.include_router(message_templates.router)
 app.include_router(quote_links.router)
 app.include_router(price_tables.router)
 app.include_router(booking.router)
+app.include_router(email_box.router)
 app.include_router(notifications.router)
 app.include_router(stage_tasks.router)
 app.include_router(lead_forms.router)
 app.include_router(conversation_team.router)
+app.include_router(wa_templates.router)
+app.include_router(queues.router)
 app.include_router(cnpj.router)
 app.include_router(crm_match.router)
 app.include_router(companies.router)
+app.include_router(prospect.router)
+app.include_router(people_search.router)
+app.include_router(credits.router)
 app.include_router(company_page.router)
 app.include_router(my_work.router)
 app.include_router(reports_router.router)
@@ -288,6 +297,7 @@ app.include_router(batch.router)
 app.include_router(extension.router)
 app.include_router(internal.router)
 app.include_router(privacy.router)
+app.include_router(lgpd.router)
 app.include_router(seo_router.router)
 # Importação de planilha e a visão de grade sobre os leads importados.
 app.include_router(imports.router)

@@ -388,7 +388,7 @@ function openFilterBuilder({entity,definition=null,saved=null,onApply}){
   const estado=_filtro={entity,onApply,cat:null,salvos:[],salvoId:null,match:'and',groups:[],
     original:_filterCount(definition)?definition:null,aplicado:!!definition,sujo:false,painel:null};
   dealDialog({
-    titulo:entity==='deal'?'Filtrar negócios':'Filtrar pessoas',acao:'Aplicar filtro',largo:true,
+    titulo:{deal:'Filtrar negócios',company:'Filtrar empresas'}[entity]||'Filtrar pessoas',acao:'Aplicar filtro',largo:true,
     campos:'<div id="filter-body" class="filter-body"></div><p id="filter-status" class="deal-muted" role="status"></p>',
     enviar:async()=>{
       if(!estado.cat)throw new Error('Espere os campos carregarem.');
