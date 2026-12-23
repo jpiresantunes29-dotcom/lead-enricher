@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from services.wa.credenciais import Credenciais, do_ambiente
 
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v21.0")
 TIMEOUT = 20
+AVISO_SEM_RESPOSTA = ("A Meta não confirmou o envio. Ele pode ter saído, então não repita agora: "
+                      "confira no celular se a mensagem chegou.")
 
 
 def _cred(cred: Optional[Credenciais]) -> Credenciais:
@@ -81,6 +84,15 @@ class SendResult:
     ok: bool
     wa_message_id: Optional[str] = None
     error: Optional[str] = None
+    #: O pedido saiu e a resposta não chegou: a Meta pode ter entregado e cobrado.
+    sem_resposta: bool = False
+
+
+def _nem_saiu(erro: requests.RequestException) -> bool:
+    """Falha antes de o pedido chegar à Meta: repetir não duplica nada."""
+    motivo = getattr(erro.args[0], "reason", None) if erro.args else None
+    return (isinstance(erro, (requests.ConnectTimeout, requests.exceptions.SSLError))
+            or isinstance(motivo, NewConnectionError))
 
 
 def _url(cred: Credenciais) -> str:
@@ -103,7 +115,8 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
         )
     except requests.RequestException as e:
         logger.warning("Falha de rede ao falar com a Meta: %s", e)
-        return SendResult(False, error="Não foi possível falar com a Meta.")
+        return SendResult(False, error="Não foi possível falar com a Meta.",
+                          sem_resposta=not _nem_saiu(e))
 
     if resp.status_code >= 400:
         # A mensagem de erro da Meta costuma citar o destinatário ("recipient
@@ -112,7 +125,7 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
         # volta no `SendResult`, que a tela mostra para o dono da conta: ele já
         # conhece o número, é o lead dele.
         codigo = f"HTTP {resp.status_code}"
-        detalhe = codigo
+        detalhe, erro = codigo, None
         try:
             erro = (resp.json() or {}).get("error", {})
             if erro.get("code") is not None:
@@ -121,7 +134,9 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
         except Exception:
             pass
         logger.warning("Meta recusou o envio (código %s).", codigo)
-        return SendResult(False, error=detalhe or "Envio recusado pela Meta.")
+        # Queda no meio do caminho, sem um erro da própria Meta, não diz se a mensagem saiu.
+        return SendResult(False, error=detalhe or "Envio recusado pela Meta.",
+                          sem_resposta=resp.status_code >= 500 and not erro)
 
     try:
         dados = resp.json()
@@ -133,9 +148,12 @@ def _post(payload: dict, cred: Optional[Credenciais] = None) -> SendResult:
 
 def send_template(para_e164: str, nome: Optional[str] = None,
                   variaveis: Optional[list] = None,
-                  cred: Optional[Credenciais] = None) -> SendResult:
+                  cred: Optional[Credenciais] = None,
+                  idioma: Optional[str] = None,
+                  componentes: Optional[list] = None) -> SendResult:
     """
-    Envia o template de abertura. **Custa dinheiro por mensagem.**
+    Envia um template aprovado; sem `nome`, o de abertura. **Custa dinheiro por
+    mensagem.** `componentes` leva as variáveis já no formato da Meta.
 
     Chame só a partir de uma ação explícita do usuário — nunca de um laço,
     nunca de um cron. Abertura fria em massa é o caminho mais rápido para a
@@ -146,8 +164,10 @@ def send_template(para_e164: str, nome: Optional[str] = None,
     if not nome:
         return SendResult(False, error="Nenhum template de abertura configurado.")
 
-    template: dict = {"name": nome, "language": {"code": cred.template_language}}
-    if variaveis:
+    template: dict = {"name": nome, "language": {"code": idioma or cred.template_language}}
+    if componentes:
+        template["components"] = componentes
+    elif variaveis:
         template["components"] = [{
             "type": "body",
             "parameters": [{"type": "text", "text": str(v)} for v in variaveis],

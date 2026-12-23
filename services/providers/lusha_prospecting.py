@@ -40,7 +40,9 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from services.providers.lusha import CONF_LUSHA, _digits_to_e164, _PHONE_TYPE_MAP
+from services.providers.lusha import (
+    CONF_LUSHA, _digits_to_e164, _PHONE_TYPE_MAP, creditos_cobrados,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,8 @@ _BASE = "https://api.lusha.com"
 _SEARCH_URL = f"{_BASE}/v3/contacts/prospecting"
 _ENRICH_URL = f"{_BASE}/v3/contacts/enrich"
 _USAGE_URL = f"{_BASE}/v3/account/usage"
+_CONTACT_VALUES_URL = f"{_BASE}/v3/contacts/prospecting/filters"
+_COMPANY_VALUES_URL = f"{_BASE}/v3/companies/prospecting/filters"
 
 _TIMEOUT = 12
 
@@ -430,6 +434,7 @@ def _telefones_revelados(c: Dict[str, Any]) -> List[Dict[str, Any]]:
             "type": _PHONE_TYPE_MAP.get(tipo_bruto.strip().lower(), "unknown"),
             "confidence": CONF_LUSHA,
             "dataSource": item.get("dataSource") if isinstance(item, dict) else None,
+            "do_not_call": isinstance(item, dict) and item.get("doNotCall") is True,
         })
     # Celular primeiro: e exatamente o que o caminho gratuito nunca entrega.
     out.sort(key=lambda p: 0 if p["type"] == "mobile" else 1)
@@ -465,6 +470,7 @@ def parse_contact(c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "data_points": _data_points(c),
         "emails": _emails_revelados(c),
         "phones": _telefones_revelados(c),
+        "error": c["error"].get("code") if isinstance(c.get("error"), dict) else None,
     }
 
 
@@ -590,6 +596,11 @@ def search_contacts(
     if contatos:
         filtros["contacts"] = {"include": contatos}
 
+    return _pesquisar(api_key, filtros, page, page_size, erro_out)
+
+
+def _pesquisar(api_key: str, filtros: Dict[str, Any], page: int, page_size: int,
+               erro_out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     # Campo de paginação é `pagination`, não `pages` — a Lusha recusava com
     # 400 "property pages should not exist".
     corpo = {"filters": filtros, "pagination": {"page": page, "size": page_size}}
@@ -625,7 +636,44 @@ def search_contacts(
         "page_size": page_size,
         "limites": limites_da_resposta(resp),
         "request_id": payload.get("requestId") if isinstance(payload, dict) else None,
+        "credits": creditos_cobrados(payload),
     }
+
+
+def search_people(
+    api_key: str,
+    *,
+    contacts: Dict[str, Any],
+    companies: Dict[str, Any],
+    page: int = 0,
+    page_size: int = PAGE_SIZE_DEFAULT,
+    erro_out: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Busca pessoas em qualquer empresa. Mesmo custo e mesma saida de
+    `search_contacts`; aqui os filtros ja vem com os nomes da API.
+    """
+    if not api_key or not api_key.strip() or not (contacts or companies):
+        return None
+    if not (PAGE_SIZE_MIN <= page_size <= PAGE_SIZE_MAX) or page < 0:
+        return None
+    filtros = {parte: {"include": valor} for parte, valor in
+               (("contacts", contacts), ("companies", companies)) if valor}
+    return _pesquisar(api_key, filtros, page, page_size, erro_out)
+
+
+def filter_values(api_key: str, kind: str, query: Optional[str] = None,
+                  companies: bool = False) -> List[Any]:
+    """Valores aceitos em um filtro (setores, lugares). Lista vazia em qualquer falha."""
+    base = _COMPANY_VALUES_URL if companies else _CONTACT_VALUES_URL
+    try:
+        resp = requests.get(f"{base}/{kind}", headers=_headers(api_key), timeout=_TIMEOUT,
+                            params={"query": query} if query else None)
+        valores = resp.json().get("values") if resp.status_code == 200 else None
+    except (requests.RequestException, ValueError, AttributeError) as e:
+        logger.info("Lusha nao devolveu os valores de %s: %s", kind, type(e).__name__)
+        return []
+    return valores if isinstance(valores, list) else []
 
 
 def enrich_contacts(
@@ -704,6 +752,7 @@ def enrich_contacts(
     return {
         "contacts": contatos_ok,
         "limites": limites_da_resposta(resp),
+        "credits": creditos_cobrados(payload),
     }
 
 

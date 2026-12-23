@@ -14,8 +14,9 @@ from routers.deals import _tarefa_aberta, membro_atual, utc_na_saida
 from services.atividades import sem_negocio_encerrado
 from services.busca import contem
 from services.cadence import TZ
-from services.empresas import visiveis
 from services.entrada import sem_nulo
+from services.participantes import minhas
+from services.permissoes import condicao, condicao_de_empresas
 
 router = APIRouter(prefix="/api", tags=["home"])
 
@@ -30,11 +31,12 @@ def _soma(consulta) -> dict:
 def resumo(db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
     agora = utcnow()
     hoje = datetime.combine(agora.astimezone(TZ).date(), time(), tzinfo=TZ)
-    negocios = db.query(Deal).filter(Deal.org_id == membro.org_id)
+    negocios = db.query(Deal).filter(
+        Deal.org_id == membro.org_id, condicao(membro, "deals.view", Deal.owner_id))
     abertos = negocios.filter(Deal.status == "open")
 
     tarefas = sem_negocio_encerrado(db.query(Activity)).filter(
-        Activity.user_id == membro.user_id, Activity.type != "note",
+        minhas(membro), Activity.type != "note",
         Activity.completed_at.is_(None), Activity.due_at < hoje + timedelta(days=1))
     atrasadas = tarefas.filter(Activity.due_at < agora).count()
     lista = (tarefas.options(joinedload(Activity.lead), joinedload(Activity.deal))
@@ -74,13 +76,15 @@ def buscar(q: Annotated[str, Query(min_length=2, max_length=200), AfterValidator
 
     negocios = (db.query(Deal.id, Deal.title, Stage.name)
                 .join(Stage, Stage.id == Deal.stage_id)
-                .filter(Deal.org_id == membro.org_id, algum(Deal.title))
+                .filter(Deal.org_id == membro.org_id, algum(Deal.title),
+                        condicao(membro, "deals.view", Deal.owner_id))
                 .order_by(Deal.updated_at.desc()).limit(5).all())
     pessoas = (db.query(Contact.id, Contact.name, Contact.email)
-               .filter(Contact.org_id == membro.org_id, algum(Contact.name, Contact.email))
+               .filter(Contact.org_id == membro.org_id, algum(Contact.name, Contact.email),
+                       condicao(membro, "contacts.view", Contact.owner_id))
                .order_by(Contact.name).limit(5).all())
     empresas = (db.query(Lead.id, Lead.company_name, Lead.domain)
-                .filter(visiveis(membro.user_id),
+                .filter(condicao_de_empresas(membro),
                         Lead.status.notin_(HIDDEN_LEAD_STATUSES),
                         algum(Lead.company_name, Lead.domain))
                 .order_by(Lead.created_at.desc()).limit(5).all())

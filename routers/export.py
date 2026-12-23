@@ -4,10 +4,10 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
-from models.database import get_db, Lead, HIDDEN_LEAD_STATUSES
+from models.database import get_db, Lead, Member, HIDDEN_LEAD_STATUSES
 from services.exporter import build_excel, build_csv
 from services.empresas import visiveis
-from middleware.auth import get_current_user
+from services.permissoes import exigir
 from routers.deals import membro_atual
 
 router = APIRouter(prefix="/api", tags=["export"], dependencies=[Depends(membro_atual)])
@@ -55,9 +55,9 @@ def export_all(
     date_start: Optional[str] = Query(None),
     date_end: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(exigir("companies.export")),
 ):
-    user_id = current_user.get("sub")
+    user_id = membro.user_id
     start, end = _date_range(preset, date_start, date_end)
 
     q = db.query(Lead).filter(

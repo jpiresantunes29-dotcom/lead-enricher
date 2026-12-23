@@ -21,6 +21,7 @@ from services.importar_produtos import (
     categorias_da_org, como_texto, importar, ler_planilha, sugerir_colunas,
 )
 from services.importer import MAX_FILE_BYTES, SpreadsheetError
+from services.permissoes import exigir, pode
 
 router = APIRouter(prefix="/api/products", tags=["products"])
 
@@ -48,8 +49,8 @@ APAGAVEIS = ("code", "category", "description")
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
-def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+def _exigir_gestao(membro: Member) -> None:
+    if not pode(membro, "products.manage"):
         raise HTTPException(status_code=403, detail="Só um administrador pode mudar o catálogo.")
 
 
@@ -126,7 +127,7 @@ def listar(
         for linha in saida:
             linha["table_cents"] = proprios.get(linha["id"])
     return {"products": saida, "total": total, "page": page,
-            "per_page": per_page, "can_manage": membro.role == "admin"}
+            "per_page": per_page, "can_manage": pode(membro, "products.manage")}
 
 
 @router.get("/categories")
@@ -143,7 +144,7 @@ def exportar(
     active: Optional[bool] = Query(None),
     category: Busca = "",
     db: Session = Depends(get_db),
-    membro: Member = Depends(membro_atual),
+    membro: Member = Depends(exigir("products.export")),
 ):
     saida = io.StringIO()
     planilha = csv.writer(saida, delimiter=";")
@@ -176,7 +177,7 @@ def _ler_envio(arquivo: UploadFile):
 @limiter.limit("20/minute")
 def previa_da_importacao(request: Request, file: UploadFile = File(...),
                          membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     colunas, linhas = _ler_envio(file)
     return {"columns": colunas, "mapping": sugerir_colunas(colunas), "total": len(linhas),
             "rows": [[como_texto(v) for v in valores]
@@ -193,7 +194,7 @@ def confirmar_importacao(
     db: Session = Depends(get_db),
     membro: Member = Depends(membro_atual),
 ):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     colunas, linhas = _ler_envio(file)
     try:
         campos = json.loads(mapping)
@@ -211,7 +212,7 @@ def confirmar_importacao(
 @router.post("", status_code=201)
 def criar(body: ProductCreate, db: Session = Depends(get_db),
           membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     _exigir_codigo_livre(db, membro, body.code)
     body.category = _grafia(db, membro, body.category)
@@ -224,7 +225,7 @@ def criar(body: ProductCreate, db: Session = Depends(get_db),
 @router.patch("/{product_id}")
 def editar(product_id: int, body: ProductUpdate, db: Session = Depends(get_db),
            membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     produto = _produto(db, membro, product_id)
     mudancas = body.model_dump(exclude_unset=True)
@@ -241,7 +242,7 @@ def editar(product_id: int, body: ProductUpdate, db: Session = Depends(get_db),
 @router.delete("/{product_id}", status_code=204)
 def excluir(product_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     # A mesma trava de quem grava orçamento: o produto não entra em um enquanto sai.
     travar_organizacao(db, membro)
     produto = _produto(db, membro, product_id)

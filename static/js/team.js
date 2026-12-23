@@ -3,7 +3,7 @@
    de deals.js: funnelApi, dealDialog, _dealErro e _campoInvalido; de tags.js: _team. */
 
 const TEAM_ROLES={admin:'Administrador',seller:'Vendedor'};
-const TEAM_ROLE_HELP='<p>Administrador muda a equipe, o funil e qualquer registro. Vendedor vê os negócios da equipe e altera os que são dele.</p>';
+const TEAM_ROLE_HELP='<p>Administrador muda a equipe, o funil e qualquer registro. Vendedor vê os negócios da equipe e altera os que são dele. Os outros papéis são criados em Papéis e grupos.</p>';
 const INVITE_STATUS={pending:['Aguardando',''],expired:['Vencido','alerta'],void:['Precisa reenviar','alerta']};
 let _teamEl=null;
 let _teamDados=null;
@@ -12,6 +12,7 @@ let _teamCarga=0;
 const teamApi=(path='',method,body)=>funnelApi('/api/team'+path,method,body);
 const _teamPessoa=m=>'/members/'+encodeURIComponent(m.user_id);
 const _teamDia=d=>new Date(d).toLocaleDateString('pt-BR');
+const _teamNomeDoPapel=p=>p.role_name||TEAM_ROLES[p.role];
 const _teamConta=(n,um,varios)=>`${n} ${n===1?um:varios}`;
 const _teamEspera=txt=>`<div aria-hidden="true"><div class="deal-skel curto"></div><div class="deal-skel"></div></div><p class="sr-only" role="status">${txt}</p>`;
 
@@ -59,15 +60,15 @@ function _teamHtml(){
 function _teamLinha(m,i){
   const eu=m.user_id===_teamDados.me,nome=esc(m.name);
   const botao=(txt,acao,classe='')=>`<button type="button" class="btn-link ${classe}" aria-label="${txt}: ${nome}" onclick="${acao}(${i})">${txt}</button>`;
-  return `<li><div class="team-quem"><strong>${nome}${eu?' (você)':''}</strong>${m.email?`<small>${esc(m.email)}</small>`:''}</div>
-    <div class="team-selos"><span class="deal-flag">${TEAM_ROLES[m.role]}</span><span class="deal-flag ${m.active?'ok':'atraso'}">${m.active?'Ativo':'Desativado'}</span></div>
+  return `<li><div class="team-quem"><strong>${nome}${eu?' (você)':''}</strong>${m.email?`<small>${esc(m.email)}</small>`:''}${m.teams.length?`<small>${m.teams.length===1?'Grupo':'Grupos'}: ${esc(m.teams.map(t=>t.name+(t.leader?' (líder)':'')).join(', '))}</small>`:''}</div>
+    <div class="team-selos"><span class="deal-flag">${esc(_teamNomeDoPapel(m))}</span><span class="deal-flag ${m.active?'ok':'atraso'}">${m.active?'Ativo':'Desativado'}</span></div>
     ${_teamDados.can_manage?`<div class="deal-row-act">${botao('Mudar papel','openRoleChange')}${botao('Passar carteira','openTransfer')}${
       eu?'':m.active?botao('Desativar','openDeactivate','deal-danger'):botao('Reativar','openReactivate')}</div>`:''}</li>`;
 }
 
 function _teamConvite(c,i){
   const [txt,classe]=INVITE_STATUS[c.status],email=esc(c.email);
-  return `<li><div class="team-quem"><strong>${email}</strong><small>${TEAM_ROLES[c.role]}, convite de ${esc(c.invited_by)}. ${
+  return `<li><div class="team-quem"><strong>${email}</strong><small>${esc(_teamNomeDoPapel(c))}${c.team_name?`, grupo ${esc(c.team_name)}`:''}, convite de ${esc(c.invited_by)}. ${
       c.status==='expired'?'Venceu':'Vale até'} ${_teamDia(c.expires_at)}.</small></div>
     <div class="team-selos"><span class="deal-flag ${classe}">${txt}</span></div>
     <div class="deal-row-act"><button type="button" class="btn-link" aria-label="Reenviar: ${email}" onclick="resendInvite(${i},this)">Reenviar</button>
@@ -94,19 +95,24 @@ function openOrgRename(){
 }
 
 /* ══════ CONVITES ══════ */
-const _teamPapel=atual=>`<label>Papel<select name="role">${Object.entries(TEAM_ROLES).map(([v,t])=>
-  `<option value="${v}"${v===atual?' selected':''}>${t}</option>`).join('')}</select></label>${TEAM_ROLE_HELP}`;
+/* Papel criado pela equipe vai como o número dele; os dois do sistema, pelo nome. */
+const _teamPapel=(atual,papel)=>`<label>Papel<select name="role">${Object.entries(TEAM_ROLES).map(([v,t])=>
+  `<option value="${v}"${v===atual&&!papel?' selected':''}>${t}</option>`).join('')}${_teamDados.roles.map(r=>
+  `<option value="${r.id}"${r.id===papel?' selected':''}>${esc(r.name)}</option>`).join('')}</select></label>${TEAM_ROLE_HELP}`;
+const _teamPapelLido=v=>TEAM_ROLES[v]?{role:v,role_id:null}:{role:'seller',role_id:Number(v)};
 
 function openInviteForm(){
   dealDialog({
     titulo:'Convidar pessoa',acao:'Convidar',
     campos:`<label>E-mail<input name="email" type="email" maxlength="254" required autofocus autocomplete="off" placeholder="nome@empresa.com.br"></label>
-      ${_teamPapel('seller')}<p>A pessoa precisa entrar com este mesmo e-mail. O convite vale por 7 dias.</p>`,
+      ${_teamPapel('seller')}
+      ${_teamDados.teams.length?`<label>Grupo<select name="team"><option value="">Nenhum</option>${_teamDados.teams.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>`:''}
+      <p>A pessoa precisa entrar com este mesmo e-mail. O convite vale por 7 dias.</p>`,
     enviar:async form=>{
-      const {email,role}=form.elements;
+      const {email,role,team}=form.elements;
       if(!email.value.trim())throw _campoInvalido('email','Informe o e-mail.');
       let feito;
-      try{feito=await teamApi('/invites','POST',{email:email.value.trim(),role:role.value});}
+      try{feito=await teamApi('/invites','POST',{email:email.value.trim(),..._teamPapelLido(role.value),team_id:Number(team?.value)||null});}
       catch(e){if(e.status===409)e.campo='email';throw e;}
       await _teamEnviado(feito);
     },
@@ -163,9 +169,9 @@ function openRoleChange(i){
   const m=_teamDados.members[i],eu=m.user_id===_teamDados.me;
   dealDialog({
     titulo:'Mudar papel',acao:'Salvar',
-    campos:`<p>${esc(m.name)}</p>${_teamPapel(m.role)}${eu?'<p>Se você deixar de ser administrador, só outro administrador pode desfazer.</p>':''}`,
+    campos:`<p>${esc(m.name)}</p>${_teamPapel(m.role,m.role_id)}${eu?'<p>Se você deixar de ser administrador, só outro administrador pode desfazer.</p>':''}`,
     enviar:async form=>{
-      await teamApi(_teamPessoa(m),'PATCH',{role:form.elements.role.value});
+      await teamApi(_teamPessoa(m),'PATCH',_teamPapelLido(form.elements.role.value));
       await _teamFeito('Papel salvo.');
     },
   });
@@ -175,7 +181,7 @@ function openReactivate(i){
   const m=_teamDados.members[i];
   dealDialog({
     titulo:'Reativar acesso?',acao:'Reativar',
-    campos:`<p>${esc(m.name)} volta a entrar na equipe como ${TEAM_ROLES[m.role].toLowerCase()}.</p>`,
+    campos:`<p>${esc(m.name)} volta a entrar na equipe como ${esc(m.role_name||TEAM_ROLES[m.role].toLowerCase())}.</p>`,
     enviar:async()=>{
       await teamApi(_teamPessoa(m)+'/reactivate','POST');
       await _teamFeito('Acesso reativado.');
@@ -191,10 +197,10 @@ async function _teamCarteira(m){
 
 function _teamDestino(m,c,vazio){
   const outros=_teamDados.members.filter(p=>p.active&&p.user_id!==m.user_id);
-  const total=c.open_deals+c.closed_deals+c.contacts;
-  if(!total)return '<p>Não há negócios nem contatos com esta pessoa.</p>';
+  const total=c.open_deals+c.closed_deals+c.companies+c.contacts;
+  if(!total)return '<p>Não há negócios, empresas nem contatos com esta pessoa.</p>';
   return `<p>Com esta pessoa: ${_teamConta(c.open_deals,'negócio aberto','negócios abertos')}, ${
-      _teamConta(c.closed_deals,'encerrado','encerrados')} e ${_teamConta(c.contacts,'contato','contatos')}.</p>
+      _teamConta(c.closed_deals,'encerrado','encerrados')}, ${_teamConta(c.companies,'empresa','empresas')} e ${_teamConta(c.contacts,'contato','contatos')}.</p>
     ${outros.length?`<label>Passar para<select name="para"><option value="">${vazio}</option>${outros.map(p=>
       `<option value="${esc(p.user_id)}">${esc(p.name)}${p.user_id===_teamDados.me?' (você)':''}</option>`).join('')}</select></label>
     ${c.closed_deals?`<label class="deal-check"><input type="checkbox" name="encerrados">Passar também os negócios encerrados</label>`:''}
@@ -202,12 +208,12 @@ function _teamDestino(m,c,vazio){
       :'<p>Não há outra pessoa ativa para receber.</p>'}`;
 }
 
-const _teamResultado=r=>`Transferidos: ${_teamConta(r.deals,'negócio','negócios')}, ${_teamConta(r.contacts,'contato','contatos')} e ${_teamConta(r.tasks,'tarefa','tarefas')}.`;
+const _teamResultado=r=>`Transferidos: ${_teamConta(r.deals,'negócio','negócios')}, ${_teamConta(r.companies,'empresa','empresas')}, ${_teamConta(r.contacts,'contato','contatos')} e ${_teamConta(r.tasks,'tarefa','tarefas')}.`;
 
 async function openTransfer(i){
   const m=_teamDados.members[i],c=await _teamCarteira(m);
   if(!c)return;
-  if(!(c.open_deals+c.closed_deals+c.contacts)){_teamAviso(`${m.name} não tem negócios nem contatos para passar.`);return;}
+  if(!(c.open_deals+c.closed_deals+c.companies+c.contacts)){_teamAviso(`${m.name} não tem negócios, empresas nem contatos para passar.`);return;}
   dealDialog({
     titulo:'Passar carteira',acao:'Passar',
     campos:`<p><strong>${esc(m.name)}</strong></p>${_teamDestino(m,c,'Escolha')}`,
@@ -288,7 +294,7 @@ async function openInvite(codigo){
 function _inviteMostrar(c,codigo){
   const autor=esc(c.invited_by)+(c.invited_by_email&&c.invited_by_email!==c.invited_by?` (${esc(c.invited_by_email)})`:'');
   _inviteCartao(`Convite para ${esc(c.org)}`,`
-    <p><strong>${autor}</strong> convidou você para a equipe <strong>${esc(c.org)}</strong> como <strong>${TEAM_ROLES[c.role].toLowerCase()}</strong>.</p>
+    <p><strong>${autor}</strong> convidou você para a equipe <strong>${esc(c.org)}</strong> como <strong>${esc(c.role_name||TEAM_ROLES[c.role].toLowerCase())}</strong>${c.team_name?`, no grupo <strong>${esc(c.team_name)}</strong>`:''}.</p>
     ${c.blocked?`<p role="alert">${esc(c.blocked)}</p><div class="deal-actions">${_inviteSair}</div>`
       :`${c.leaving?`<p>Você sai de “${esc(c.leaving)}”, que não tem negócios, contatos, produtos nem orçamentos. O que você ajustou lá, como funil e etiquetas, não vem junto.</p>`:''}
         ${c.companies_notice?`<p><strong>${esc(c.companies_notice)}</strong></p>`:''}

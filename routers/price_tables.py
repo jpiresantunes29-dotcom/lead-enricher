@@ -12,6 +12,7 @@ from models.database import Member, PriceTable, PriceTableItem, Product, get_db,
 from routers.deals import VALOR_MAXIMO, membro_atual, travar_organizacao
 from services.busca import contem
 from services.entrada import sem_nulo, texto
+from services.permissoes import pode
 
 router = APIRouter(prefix="/api/price-tables", tags=["price_tables"])
 
@@ -47,8 +48,8 @@ class Ajuste(BaseModel):
 
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
-def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+def _exigir_gestao(membro: Member) -> None:
+    if not pode(membro, "products.manage"):
         raise HTTPException(status_code=403,
                             detail="Só um administrador pode mudar as tabelas de preço.")
 
@@ -56,8 +57,8 @@ def _so_admin(membro: Member) -> None:
 def _tabela(db: Session, membro: Member, table_id: int) -> PriceTable:
     tabela = db.query(PriceTable).filter(
         PriceTable.id == table_id, PriceTable.org_id == membro.org_id).first()
-    # Vendedor não enxerga tabela desligada.
-    if tabela is None or (not tabela.active and membro.role != "admin"):
+    # Quem não gerencia preços não enxerga tabela desligada.
+    if tabela is None or (not tabela.active and not pode(membro, "products.manage")):
         raise HTTPException(status_code=404, detail="Tabela de preço não encontrada.")
     return tabela
 
@@ -81,19 +82,19 @@ def _quantos(db: Session, table_id: int) -> int:
 @router.get("")
 def listar(db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
     consulta = db.query(PriceTable).filter(PriceTable.org_id == membro.org_id)
-    if membro.role != "admin":
+    if not pode(membro, "products.manage"):
         consulta = consulta.filter(PriceTable.active.is_(True))
     tabelas = consulta.order_by(func.lower(PriceTable.name), PriceTable.id).all()
     contagem = dict(db.query(PriceTableItem.table_id, func.count())
                     .filter(PriceTableItem.table_id.in_([t.id for t in tabelas]))
                     .group_by(PriceTableItem.table_id).all())
     return {"tables": [_saida(t, contagem.get(t.id, 0)) for t in tabelas],
-            "can_manage": membro.role == "admin"}
+            "can_manage": pode(membro, "products.manage")}
 
 
 @router.post("", status_code=201)
 def criar(body: Nova, db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     if db.query(PriceTable).filter(
             PriceTable.org_id == membro.org_id).count() >= LIMITE_DE_TABELAS:
@@ -109,7 +110,7 @@ def criar(body: Nova, db: Session = Depends(get_db), membro: Member = Depends(me
 @router.patch("/{table_id}")
 def editar(table_id: int, body: Mudanca, db: Session = Depends(get_db),
            membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     tabela = _tabela(db, membro, table_id)
     if body.name is not None:
@@ -124,7 +125,7 @@ def editar(table_id: int, body: Mudanca, db: Session = Depends(get_db),
 @router.delete("/{table_id}", status_code=204)
 def excluir(table_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     db.delete(_tabela(db, membro, table_id))
     db.commit()
@@ -158,13 +159,13 @@ def precos(
                           "unit": p.unit, "price_cents": p.price_cents, "table_cents": proprio}
                          for p, proprio in linhas],
             "total": total, "page": page, "per_page": per_page,
-            "can_manage": membro.role == "admin"}
+            "can_manage": pode(membro, "products.manage")}
 
 
 @router.put("/{table_id}/products/{product_id}")
 def definir_preco(table_id: int, product_id: int, body: PrecoProprio,
                   db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
-    _so_admin(membro)
+    _exigir_gestao(membro)
     travar_organizacao(db, membro)
     tabela = _tabela(db, membro, table_id)
     if not db.query(Product.id).filter(
@@ -194,7 +195,7 @@ def reajustar(centavos: int, percent: Decimal) -> int:
 def ajustar(table_id: int, body: Ajuste, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
     """Sem `version` devolve a prévia; com ela grava exatamente o que a prévia mostrou."""
-    _so_admin(membro)
+    _exigir_gestao(membro)
     if body.version is not None:
         travar_organizacao(db, membro)
     tabela = _tabela(db, membro, table_id)

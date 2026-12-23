@@ -1,15 +1,19 @@
-"""Ficha da empresa: negócios, pessoas e atividades ligados a ela, em uma consulta só."""
+"""Ficha da empresa: dados, negócios, pessoas e atividades ligados a ela, em uma consulta só."""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, case, func, not_, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from models.database import Activity, Contact, Deal, Member, Pipeline, Profile, get_db
+from models.database import Activity, Contact, Deal, Lead, Member, Pipeline, Profile, get_db
 from routers.deals import (
     _pode_editar, _saida, membro_atual, nomes_da_equipe, responsavel, utc_na_saida,
 )
 from routers.extension import _lusha_key_utilizavel
+from services import cnpj as cartoes
 from services.atividades import sem_negocio_encerrado
-from services.empresas import empresa_visivel
+from services.campos import campos_para_tela
+from services.empresas import dono_de
+from services.etiquetas import resumo
+from services.permissoes import condicao, condicao_de_empresas, pode, pode_mexer
 
 router = APIRouter(prefix="/api/leads", tags=["company-page"])
 
@@ -32,19 +36,22 @@ def _atividade(a: Activity, membro: Member, nomes: dict) -> dict:
 # ── Ficha ────────────────────────────────────────────────────────────────────
 @router.get("/{lead_id}/ficha")
 def ficha(lead_id: int, db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
-    empresa = empresa_visivel(db, membro.user_id, lead_id)
+    empresa = db.query(Lead).filter(Lead.id == lead_id, condicao_de_empresas(membro)).first()
     if empresa is None:
         raise HTTPException(status_code=404, detail="Empresa não encontrada.")
     nomes = nomes_da_equipe(db, membro.org_id)
     funis = dict(db.query(Pipeline.id, Pipeline.name).filter(Pipeline.org_id == membro.org_id).all())
 
-    dela = and_(Deal.org_id == membro.org_id, Deal.lead_id == empresa.id)
+    # As atividades de um negócio que a pessoa não vê também ficam de fora.
+    dela = and_(Deal.org_id == membro.org_id, Deal.lead_id == empresa.id,
+                condicao(membro, "deals.view", Deal.owner_id))
     negocios = (db.query(Deal).filter(dela)
                 .options(joinedload(Deal.stage), joinedload(Deal.contact), selectinload(Deal.tags))
                 .order_by(case((Deal.status == "open", 0), else_=1), Deal.updated_at.desc(),
                           Deal.id.desc()).limit(LIMITE).all())
     pessoas = (db.query(Contact)
-               .filter(Contact.org_id == membro.org_id, Contact.lead_id == empresa.id)
+               .filter(Contact.org_id == membro.org_id, Contact.lead_id == empresa.id,
+                       condicao(membro, "contacts.view", Contact.owner_id))
                .order_by(Contact.name, Contact.id).limit(LIMITE).all())
 
     atividades = db.query(Activity).options(joinedload(Activity.deal)).filter(
@@ -61,12 +68,23 @@ def ficha(lead_id: int, db: Session = Depends(get_db), membro: Member = Depends(
         if t.deal_id:
             proximas.setdefault(t.deal_id, t.due_at)
 
+    cnpj, origem_do_cnpj = cartoes.cnpj_da_ficha(db, empresa)
     return {
+        "company": {
+            "id": empresa.id, "name": empresa.company_name, "site": empresa.domain,
+            "cnpj": cartoes.formatar(cnpj) if cnpj else None, "cnpj_origin": origem_do_cnpj,
+            "phone": empresa.phone, "city": empresa.location, "sector": empresa.sector},
+        "owner": responsavel(nomes, dono_de(empresa)),
+        "tags": [resumo(t) for t in empresa.tags],
+        "custom_fields": campos_para_tela(db, membro.org_id, "company", empresa.custom),
+        "can_edit": pode_mexer(db, membro, "companies.edit", dono_de(empresa)),
+        "can_merge": membro.role == "admin",
+        "can_email": pode(membro, "email.send"),
         "stage": empresa.stage,
         "created_by": responsavel(nomes, empresa.user_id)["name"],
         # Com a Lusha ligada, listar contatos gasta crédito: a tela espera o clique.
         "lusha": bool(_lusha_key_utilizavel(db.get(Profile, membro.user_id))),
-        "deals": [{**_saida(db, n, proximas.get(n.id), nomes), "stage": n.stage.name,
+        "deals": [{**_saida(db, membro, n, proximas.get(n.id), nomes), "stage": n.stage.name,
                    "pipeline": funis.get(n.stage.pipeline_id)} for n in negocios],
         "contacts": [{"id": p.id, "name": p.name, "job_title": p.job_title, "email": p.email,
                       "phone": p.phone_e164} for p in pessoas],

@@ -1,12 +1,16 @@
 /* Atividades (#followups): Meu trabalho (my-work.js), lista e calendário.
-   Usa de deals.js: funnelApi, dealDialog, dealNotice, dealFail, dealLocal e dealWhen. */
+   Usa de deals.js: funnelApi, dealDialog, dealNotice, dealFail, dealLocal, dealWhen,
+   dealPostponed e dealQuickDates. De tags.js: loadChoices, ownerField, readOwner e a confirmação em lote. */
 
 const ATV_TIPOS={task:'Tarefa',meeting:'Reunião',call:'Ligação',email:'E-mail'};
 const ATV_DIAS=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'];
 const ATV_CHAVE='le_atividades_aba';
 const ATV_VISOES={trabalho:'Meu trabalho',lista:'Lista',calendario:'Calendário'};
 let _atvVisao=(()=>{try{const v=localStorage.getItem(ATV_CHAVE);return ATV_VISOES[v]?v:'trabalho';}catch(e){return 'trabalho';}})();
-let _atvFiltro={status:'open',type:'',period:'',q:'',page:1};
+const ATV_SEM_FILTRO={status:'open',type:'',period:'',q:'',owner:'me',page:1};
+let _atvFiltro={...ATV_SEM_FILTRO};
+/* Marcadas na lista, para as ações em lote. */
+let _atvSel=new Set();
 let _calModo='mes';
 let _calData=new Date();
 /* No celular o mês mostra só a contagem, e a lista do dia escolhido fica embaixo. */
@@ -27,8 +31,10 @@ const atvNome=a=>a.deal?.title||a.lead?.name||'';
 const atvTipo=a=>STEP_LABELS[a.step]||ATV_TIPOS[a.type]||a.type;
 
 /* ══════ CARGA ══════ */
+const _atvDono=()=>_atvFiltro.owner||'me';
+
 function _atvParametros(){
-  const f=_atvFiltro,p=new URLSearchParams({status:f.period==='late'?'open':f.status});
+  const f=_atvFiltro,p=new URLSearchParams({status:f.period==='late'?'open':f.status,owner:_atvDono()});
   if(f.type)p.set('type',f.type);
   if(f.q)p.set('q',f.q);
   const hoje=atvDia(new Date());
@@ -52,7 +58,8 @@ function _calIntervalo(){
 async function _atvTudo([inicio,fim],carga){
   const itens=[];
   for(let page=1;;page++){
-    const p=new URLSearchParams({status:'all',start:inicio.toISOString(),end:fim.toISOString(),page,per_page:200});
+    const p=new URLSearchParams({status:'all',start:inicio.toISOString(),end:fim.toISOString(),owner:_atvDono(),page,per_page:200});
+    if(_atvFiltro.type)p.set('type',_atvFiltro.type);
     const dados=await funnelApi('/api/activities?'+p);
     if(carga!==_atvCarga)return null;
     itens.push(...dados.activities);
@@ -66,17 +73,19 @@ async function loadActivities(silencioso=false){
   if(!silencioso){dealNotice('');body.innerHTML=_atvAbas()+_atvSkeleton;}
   try{
     if(_atvVisao==='calendario'){
-      const itens=await _atvTudo(_calIntervalo(),carga);
-      if(!itens)return;
+      const [itens]=await Promise.all([_atvTudo(_calIntervalo(),carga),loadChoices(true)]);
+      if(!itens||carga!==_atvCarga)return;
       _atvItens=itens;
       renderCalendario();
     }else{
       const p=_atvParametros();
       p.set('page',_atvFiltro.page);
-      const dados=await funnelApi('/api/activities?'+p);
+      const [dados]=await Promise.all([funnelApi('/api/activities?'+p),loadChoices(true)]);
       if(carga!==_atvCarga)return;
       if(!dados.activities.length&&_atvFiltro.page>1){_atvFiltro.page=1;loadActivities(silencioso);return;}
       _atvItens=dados.activities;
+      const naTela=new Set(_atvItens.filter(_atvEditavel).map(a=>a.id));
+      _atvSel=new Set([..._atvSel].filter(id=>naTela.has(id)));
       renderAtividades(dados);
     }
   }catch(e){
@@ -92,6 +101,7 @@ function _atvAbas(){
 
 function setAtvVisao(v){
   _atvVisao=v;
+  _atvSel.clear();
   try{localStorage.setItem(ATV_CHAVE,v);}catch(e){}
   loadActivities();
   document.querySelector('#followups-body .deal-tabs [aria-pressed="true"]')?.focus();
@@ -103,6 +113,24 @@ function openActivitiesTab(v){
   try{localStorage.setItem(ATV_CHAVE,v);}catch(e){}
   nav('followups');
 }
+
+/* ══════ PARTICIPANTES ══════ */
+/* Colegas marcados junto com o responsável. Sem colega na equipe, nada aparece. */
+function participantsField(atuais=[],dono=''){
+  const fora=atuais.filter(p=>!(_team||[]).some(m=>m.id===p.id));
+  const opcoes=[...fora,...(_team||[])].filter(m=>m.id!==dono);
+  if(!opcoes.length)return '';
+  const marcados=new Set(atuais.map(p=>p.id));
+  return `<details class="atv-participantes" data-participantes><summary>Participantes <span>(${marcados.size})</span></summary>
+    <div role="group" aria-label="Participantes" onchange="this.closest('details').querySelector('summary span').textContent='('+this.querySelectorAll(':checked').length+')'">
+      ${opcoes.map(m=>`<label class="deal-check"><input type="checkbox" name="participant" value="${esc(m.id)}" ${marcados.has(m.id)?'checked':''}><span>${esc(m.name)}${m.me?' (você)':''}</span></label>`).join('')}</div></details>`;
+}
+
+/* undefined quando o campo não está na tela: o servidor então não mexe em quem participa. */
+const readParticipants=form=>form.querySelector('[data-participantes]')
+  ?[...form.querySelectorAll('[name=participant]:checked')].map(c=>c.value):undefined;
+
+const participantsText=a=>a.participants?.length?`Participam: ${a.participants.map(p=>p.name).join(', ')}`:'';
 
 /* ══════ LISTA ══════ */
 function _atvOrigem(a){
@@ -123,18 +151,26 @@ function _atvContato(a){
     ${link(ac.tel_url,'tel:','Ligar')}${link(ac.whatsapp_url,'https://','WhatsApp',true)}${link(ac.mailto_url,'mailto:','E-mail')}</div>`;
 }
 
+const _atvEditavel=a=>a.can_edit!==false;
+const _atvAceitaTentativa=a=>!a.completed_at&&!a.step&&a.type!=='meeting';
+const _atvDeColega=a=>a.owner&&a.owner.id!==(_team||[]).find(m=>m.me)?.id?a.owner.name:'';
+
 function _atvLinha(a){
-  const id=Number(a.id);
-  return `<li class="${a.completed_at?'atv-feita':''}">
+  const id=Number(a.id),colega=_atvDeColega(a),edita=_atvEditavel(a);
+  const marca=_atvVisao!=='lista'?'':`<label class="atv-marca"><input type="checkbox" ${_atvSel.has(id)?'checked':''} ${edita?'':'disabled'}
+    onchange="atvMarcar(${id},this.checked)"><span class="sr-only">Marcar ${esc(atvTipo(a))} ${esc(atvNome(a))}</span></label>`;
+  return `<li class="${a.completed_at?'atv-feita':''}">${marca}
     <div class="atv-info"><strong>${esc(atvTipo(a))}</strong> ${_atvOrigem(a)}
-      <div><time datetime="${esc(a.due_at)}" class="${atvAtrasada(a)?'atraso':''}">${dealWhen(a.due_at)}</time>${a.completed_at?`<span>concluída em ${dealWhen(a.completed_at)}</span>`:''}</div>
+      <div><time datetime="${esc(a.due_at)}" class="${atvAtrasada(a)?'atraso':''}">${dealWhen(a.due_at)}</time>${a.completed_at?`<span>${ATV_TENTATIVAS.includes(a.outcome)?`${ATV_RESULTADOS[a.outcome].toLowerCase()} em`:'concluída em'} ${dealWhen(a.completed_at)}</span>`:''}${colega?` <span class="deal-flag">Com ${esc(colega)}</span>`:''}${a.participants?.length?` <span class="deal-flag">${esc(participantsText(a))}</span>`:''}</div>
       ${a.notes?`<p>${esc(a.notes)}</p>`:''}${_atvContato(a)}</div>
     <div class="deal-row-act">
-      ${a.completed_at
+      ${!edita?'':a.completed_at
         ?`<button type="button" class="btn-outline" onclick="atvConcluir(${id},false)">Reabrir</button>`
         :`<button type="button" class="btn-outline" onclick="atvConcluir(${id},true)">Concluir</button>
+          ${_atvAceitaTentativa(a)?`<button type="button" class="btn-outline" onclick="atvSemResposta(${id})">Sem resposta</button>`:''}
           ${a.step?'':`<button type="button" class="btn-outline" onclick="atvResultado(${id})">Registrar resultado</button>`}
-          <button type="button" class="btn-outline" onclick="atvReagendar(${id})">Reagendar</button>`}
+          <button type="button" class="btn-outline" aria-label="Adiar para amanhã" onclick="atvAdiar(${id})">Amanhã</button>
+          <button type="button" class="btn-outline" onclick="atvEditar(${id})">Editar</button>`}
       ${a.type==='meeting'?`<button type="button" class="btn-outline" onclick="downloadIcs(${id})">Convite .ics</button>`:''}
     </div></li>`;
 }
@@ -154,7 +190,7 @@ function _atvGrupos(itens){
 
 function renderAtividades({activities,total,page,per_page}){
   const f=_atvFiltro,paginas=Math.ceil(total/per_page);
-  const filtrado=f.status!=='open'||f.type||f.period||f.q;
+  const filtrado=f.status!=='open'||f.type||f.period||f.q||_atvDono()!=='me';
   const opcoes=(campo,lista)=>lista.map(([v,t])=>`<option value="${v}" ${f[campo]===v?'selected':''}>${t}</option>`).join('');
   const vazio=filtrado
     ?'<div class="panel"><div class="muted-box">Nenhuma atividade com esses filtros. <button type="button" class="empty-cta" onclick="clearActivityFilter()">Limpar filtros</button></div></div>'
@@ -162,13 +198,15 @@ function renderAtividades({activities,total,page,per_page}){
   document.getElementById('followups-body').innerHTML=`${_atvAbas()}
     <form class="deal-bar" role="search" onsubmit="event.preventDefault();applyActivityFilter(this)">
       <label class="deal-q">Buscar<input name="q" type="search" maxlength="200" value="${esc(f.q)}" placeholder="Descrição, empresa ou negócio"></label>
-      <label>Situação<select name="status" onchange="this.form.requestSubmit()">${opcoes('status',[['open','Abertas'],['done','Concluídas'],['all','Todas']])}</select></label>
+      <label>Situação<select name="status" onchange="this.form.requestSubmit()">${opcoes('status',[['open','Abertas'],['done','Concluídas'],['attempt','Sem resposta'],['all','Todas']])}</select></label>
       <label>Tipo<select name="type" onchange="this.form.requestSubmit()">${opcoes('type',[['','Todos'],...Object.entries(ATV_TIPOS)])}</select></label>
+      <label>Responsável<select name="owner" onchange="this.form.requestSubmit()">${_atvDonos()}</select></label>
       <label>Período<select name="period" onchange="this.form.requestSubmit()">${opcoes('period',[['','Todas as datas'],['late','Atrasadas'],['today','Hoje'],['week','Próximos 7 dias']])}</select></label>
       <button type="submit" class="btn-outline">Buscar</button>
       ${filtrado?'<button type="button" class="btn-link" onclick="clearActivityFilter()">Limpar</button>':''}
       <button type="button" class="btn-outline" onclick="exportActivities(this)" ${total?'':'disabled'}>Exportar CSV</button>
     </form>
+    <div id="atv-lote">${_atvLote()}</div>
     ${activities.length?`${_atvGrupos(activities)}
       <div class="deal-bar contact-pages"><span>${total} ${total===1?'atividade':'atividades'}</span>${paginas>1?`
         <button type="button" class="btn-outline" ${page>1?'':'disabled'} onclick="activityPage(${page-1})">Anterior</button>
@@ -176,13 +214,21 @@ function renderAtividades({activities,total,page,per_page}){
         <button type="button" class="btn-outline" ${page<paginas?'':'disabled'} onclick="activityPage(${page+1})">Próxima</button>`:''}</div>`:vazio}`;
 }
 
+function _atvDonos(){
+  const dono=_atvDono(),colegas=(_team||[]).filter(m=>!m.me);
+  return _choice('me','Minhas',dono)+_choice('all','Da equipe toda',dono)+colegas.map(m=>_choice(m.id,m.name,dono)).join('')
+    +(['me','all'].includes(dono)||colegas.some(m=>m.id===dono)?'':_choice(dono,'Responsável escolhido',dono))
+    +(_team?'':_choiceFail);
+}
+
 function applyActivityFilter(form){
-  const {q,status,type,period}=form.elements;
-  _atvFiltro={q:q.value.trim(),status:status.value,type:type.value,period:period.value,page:1};
+  const {q,status,type,period,owner}=form.elements;
+  _atvFiltro={q:q.value.trim(),status:status.value,type:type.value,period:period.value,owner:owner.value,page:1};
+  _atvSel.clear();
   loadActivities();
 }
-function clearActivityFilter(){_atvFiltro={status:'open',type:'',period:'',q:'',page:1};loadActivities();}
-function activityPage(n){_atvFiltro.page=n;loadActivities();window.scrollTo({top:0});}
+function clearActivityFilter(){_atvFiltro={...ATV_SEM_FILTRO};_atvSel.clear();loadActivities();}
+function activityPage(n){_atvFiltro.page=n;_atvSel.clear();loadActivities();window.scrollTo({top:0});}
 
 async function exportActivities(botao){
   botao.disabled=true;
@@ -198,7 +244,77 @@ async function exportActivities(botao){
   finally{botao.disabled=false;}
 }
 
+/* ══════ LOTE ══════ */
+function _atvLote(){
+  const podem=_atvItens.filter(_atvEditavel);
+  if(!podem.length)return '';
+  const marcadas=podem.filter(a=>_atvSel.has(a.id)),n=marcadas.length;
+  const abertas=marcadas.some(a=>!a.completed_at),feitas=marcadas.some(a=>a.completed_at);
+  const botao=(acao,t)=>`<button type="button" class="btn-outline" onclick="openAtvLote('${acao}')">${t}</button>`;
+  return `<div class="deal-bar ${n?'atv-lote':''}">
+    <button type="button" class="btn-link" onclick="atvMarcarTodas(${n<podem.length})">${n<podem.length?'Marcar todas da página':'Desmarcar todas'}</button>
+    ${n?`<strong role="status">${n} ${n===1?'marcada':'marcadas'}</strong>
+      ${abertas?botao('complete','Concluir')+botao('reschedule','Reagendar')+botao('set_owner','Trocar responsável'):''}${feitas?botao('reopen','Reabrir'):''}`:''}</div>`;
+}
+
+function atvMarcar(id,sim){
+  if(sim)_atvSel.add(id);else _atvSel.delete(id);
+  document.getElementById('atv-lote').innerHTML=_atvLote();
+}
+
+function atvMarcarTodas(sim){
+  _atvSel=new Set(sim?_atvItens.filter(_atvEditavel).map(a=>a.id):[]);
+  document.querySelectorAll('#followups-body .atv-marca input:not(:disabled)').forEach(c=>{c.checked=sim;});
+  document.getElementById('atv-lote').innerHTML=_atvLote();
+  document.querySelector('#atv-lote button')?.focus();
+}
+
+const ATV_LOTE={complete:['Concluir atividades','Concluir','concluída','concluídas'],reopen:['Reabrir atividades','Reabrir','reaberta','reabertas'],
+  reschedule:['Reagendar atividades','Reagendar','reagendada','reagendadas'],set_owner:['Trocar responsável','Trocar','passada adiante','passadas adiante']};
+
+function openAtvLote(action){
+  const [titulo,acao,uma,varias]=ATV_LOTE[action],ids=[..._atvSel],n=ids.length;
+  if(!n)return;
+  const amanha=dealLocal(atvDia(new Date(),1)).slice(0,10);
+  const campos=action==='reschedule'
+    ?`<label>Nova data<input type="date" name="date" required autofocus value="${amanha}"></label>
+      <label>Hora (opcional)<input type="time" name="time"></label><p class="deal-muted">Sem hora, cada atividade mantém a dela.</p>`
+    :action==='set_owner'?ownerField():'';
+  dealDialog({
+    titulo:`${titulo}: ${n}`,acao,campos:campos+bulkConfirmField(n)||'<p>Vale para todas as marcadas.</p>',
+    enviar:async form=>{
+      const corpo={ids,action};
+      if(action==='reschedule'){
+        corpo.date=form.elements.date.value;
+        if(!corpo.date)throw _campoInvalido('date','Escolha a nova data.');
+        if(form.elements.time.value)corpo.time=form.elements.time.value;
+      }
+      if(action==='set_owner')corpo.owner_id=readOwner(form);
+      checkBulkConfirm(form,n);
+      const r=await funnelApi('/api/activities/bulk','POST',corpo);
+      _atvSel.clear();
+      await _atvMudou();
+      const volta={complete:'reopen',reopen:'complete'}[action];
+      dealNotice(`${r.done} ${r.done===1?uma:varias}.${r.skipped?` ${r.skipped} ${r.skipped===1?'ficou':'ficaram'} de fora: já estavam assim ou não são suas.`:''}`,false,
+        volta&&r.ids.length?()=>_atvDesfazerLote(r.ids,volta):null);
+    },
+  });
+}
+
+async function _atvDesfazerLote(ids,action){
+  try{
+    await funnelApi('/api/activities/bulk','POST',{ids,action});
+    await _atvMudou();
+    dealNotice('Desfeito.');
+  }catch(e){dealFail(e);}
+}
+
 /* ══════ CALENDÁRIO ══════ */
+function atvFiltrarCalendario(campo,valor){
+  _atvFiltro={..._atvFiltro,[campo]:valor,page:1};
+  loadActivities();
+}
+
 function _calTitulo(){
   if(_calModo==='dia')return atvData(_calData);
   if(_calModo==='mes')return _calData.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
@@ -207,7 +323,7 @@ function _calTitulo(){
 }
 
 function _calItem(a){
-  const nome=atvNome(a),texto=`${atvHora(a.due_at)} ${atvTipo(a)}${nome?' · '+nome:''}`;
+  const colega=_atvDeColega(a),texto=[`${atvHora(a.due_at)} ${atvTipo(a)}`,atvNome(a),colega&&'com '+colega,participantsText(a)].filter(Boolean).join(' · ');
   const classe=a.completed_at?' atv-feita':atvAtrasada(a)?' atraso':'';
   return `<button type="button" class="atv-item${classe}" title="${esc(texto)}" onclick="atvDetalhe(${Number(a.id)})">${esc(texto)}${a.completed_at?'<span class="sr-only"> (concluída)</span>':''}</button>`;
 }
@@ -265,6 +381,10 @@ function renderCalendario(){
       <h2 class="atv-titulo" aria-live="polite">${esc(_calTitulo())}</h2>
       <div class="deal-views" role="group" aria-label="Tamanho do período">${modo('mes','Mês')}${modo('semana','Semana')}${modo('dia','Dia')}</div>
     </div>
+    <div class="deal-bar">
+      <label>Tipo<select onchange="atvFiltrarCalendario('type',this.value)">${_choice('','Todos',_atvFiltro.type)}${Object.entries(ATV_TIPOS).map(([v,t])=>_choice(v,t,_atvFiltro.type)).join('')}</select></label>
+      <label>Responsável<select onchange="atvFiltrarCalendario('owner',this.value)">${_atvDonos()}</select></label>
+    </div>
     ${_atvItens.length||_calModo==='dia'?'':'<p class="deal-muted">Nenhuma atividade neste período.</p>'}
     ${grade}${doDia}`;
 }
@@ -320,46 +440,82 @@ function _atvAvisar(id,feita){
   dealNotice(feita?'Atividade concluída.':'Atividade reaberta.',false,feita?()=>atvConcluir(id,false):null);
 }
 
-function atvReagendar(id){
+/* Fecha como "sem resposta"; o servidor já marca a próxima tentativa. */
+async function atvSemResposta(id){
+  try{
+    const r=await funnelApi(`/api/activities/${Number(id)}/attempt`,'POST',{});
+    await _atvMudou();
+    dealNotice(`Sem resposta. Próxima tentativa em ${dealWhen(r.next.due_at)}.`);
+  }catch(e){dealFail(e);}
+}
+
+async function atvAdiar(id){
   const a=_atvItens.find(x=>x.id===id);
   if(!a)return;
-  dealDialog({
-    titulo:'Reagendar',acao:'Salvar',
-    campos:`<label>Nova data e hora<input type="datetime-local" name="due_at" required autofocus value="${dealLocal(new Date(a.due_at))}"></label>`,
-    enviar:async form=>{
-      const quando=new Date(form.elements.due_at.value);
-      if(isNaN(quando))throw _campoInvalido('due_at','Escolha a data e a hora.');
-      await _atvPatch(id,{due_at:quando.toISOString()});
-      dealNotice('Atividade reagendada.');
+  const antes=a.due_at,quando=dealPostponed(antes);
+  const mudar=async(due_at,aviso,desfazer)=>{
+    try{
+      await _atvPatch(id,{due_at});
       await _atvMudou();
+      dealNotice(aviso,false,desfazer);
+    }catch(e){dealFail(e);}
+  };
+  await mudar(quando.toISOString(),`Adiada para ${dealWhen(quando)}.`,()=>mudar(antes,'Data anterior de volta.',null));
+}
+
+/* Data, descrição e participantes. `a` vem da agenda ou da ficha do negócio. */
+function openActivityEdit(a,depois){
+  dealDialog({
+    titulo:'Editar atividade',acao:'Salvar',
+    campos:`<label>Nova data e hora<input type="datetime-local" name="due_at" required autofocus value="${dealLocal(new Date(a.due_at))}"></label>${dealQuickDates()}
+      <label>Descrição<textarea name="notes" rows="3" maxlength="5000">${esc(a.notes||'')}</textarea></label>
+      ${a.step?'':participantsField(a.participants,a.owner?.id)}`,
+    enviar:async form=>{
+      const f=form.elements,quando=new Date(f.due_at.value),corpo={participant_ids:readParticipants(form)};
+      if(isNaN(quando))throw _campoInvalido('due_at','Escolha a data e a hora.');
+      if(dealLocal(quando)!==dealLocal(new Date(a.due_at)))corpo.due_at=quando.toISOString();
+      if(f.notes.value.trim()!==(a.notes||'').trim())corpo.notes=f.notes.value.trim();
+      await _atvPatch(a.id,corpo);
+      await depois();
+      dealNotice('Atividade atualizada.');
     },
   });
+}
+
+function atvEditar(id){
+  const a=_atvItens.find(x=>x.id===id);
+  if(a)openActivityEdit(a,_atvMudou);
 }
 
 function atvDetalhe(id){
   const a=_atvItens.find(x=>x.id===id);
   if(!a)return;
-  const feita=!!a.completed_at;
+  const feita=!!a.completed_at,edita=_atvEditavel(a),colega=_atvDeColega(a);
   dealDialog({
-    titulo:atvTipo(a),acao:feita?'Reabrir':'Concluir',
+    titulo:atvTipo(a),acao:!edita?'Fechar':feita?'Reabrir':'Concluir',
     campos:`<div class="atv-detalhe">
       <div><time datetime="${esc(a.due_at)}">${dealWhen(a.due_at)}</time>${feita?`, concluída em ${dealWhen(a.completed_at)}`:''}</div>
-      <div>${_atvOrigem(a)}</div>
+      <div>${_atvOrigem(a)}</div>${colega?`<div>Com ${esc(colega)}</div>`:''}${a.participants?.length?`<div>${esc(participantsText(a))}</div>`:''}
       ${a.notes?`<p>${esc(a.notes)}</p>`:''}
       <div class="deal-actions">
-        ${feita?'':'<button type="button" class="btn-outline" data-reagendar>Reagendar</button>'}
+        ${edita&&_atvAceitaTentativa(a)?'<button type="button" class="btn-outline" data-faz="atvSemResposta">Sem resposta</button>':''}
+        ${edita&&!feita?`<button type="button" class="btn-outline" data-faz="atvAdiar" aria-label="Adiar para amanhã">Amanhã</button>
+          <button type="button" class="btn-outline" data-faz="atvEditar">Editar</button>`:''}
         ${a.type==='meeting'?`<button type="button" class="btn-outline" onclick="downloadIcs(${Number(id)})">Convite .ics</button>`:''}
       </div></div>`,
     enviar:async()=>{
+      if(!edita)return;
       await _atvPatch(id,{completed:!feita});
       _atvAvisar(id,!feita);
       await _atvMudou();
     },
   });
   const dlg=document.getElementById('deal-dialog');
-  dlg.querySelector('[data-cancelar]').textContent='Fechar';
-  const reagendar=dlg.querySelector('[data-reagendar]');
-  if(reagendar)reagendar.onclick=()=>{dlg.close();atvReagendar(id);};
+  const cancelar=dlg.querySelector('[data-cancelar]');
+  cancelar.textContent='Fechar';
+  cancelar.hidden=!edita;
+  const acoes={atvSemResposta,atvAdiar,atvEditar};
+  dlg.querySelectorAll('[data-faz]').forEach(b=>{b.onclick=()=>{dlg.close();acoes[b.dataset.faz](id);};});
   dlg.querySelector('.atv-detalhe').addEventListener('click',e=>{
     if(e.target.closest('a,.btn-link'))dlg.close();
   });
@@ -367,6 +523,7 @@ function atvDetalhe(id){
 
 /* ══════ RESULTADO ══════ */
 const ATV_RESULTADOS={no_answer:'Não atendeu',busy:'Ocupado',voicemail:'Caixa postal',talked:'Conversei',meeting_scheduled:'Reunião marcada'};
+const ATV_TENTATIVAS=['no_answer','busy','voicemail'];
 
 /* Conclui com o que aconteceu; a próxima tentativa ou a reunião nasce no servidor. */
 function atvResultado(id){
@@ -435,16 +592,21 @@ function openNewActivity({lead=null,contact=null,deal=null,type='task',when=null
         <div class="atv-achados" role="radiogroup" aria-label="Negócios e empresas encontrados" aria-live="polite"></div></div>`}
       <label>Tipo<select name="type"${fixo?' autofocus':''}>${Object.entries(ATV_TIPOS).map(([v,t])=>`<option value="${v}"${v===type?' selected':''}>${t}</option>`).join('')}</select></label>
       <label>Data e hora<input type="datetime-local" name="due_at" required value="${dealLocal(when)}"></label>
-      <label>Descrição<textarea name="notes" rows="3" maxlength="2000" placeholder="O que precisa ser feito">${esc(texto)}</textarea></label>`,
+      <label>Descrição<textarea name="notes" rows="3" maxlength="2000" placeholder="O que precisa ser feito">${esc(texto)}</textarea></label><div data-colegas></div>`,
     enviar:async form=>{
       const f=form.elements,quando=new Date(f.due_at.value);
       const [alvo,id]=fixo||(form.querySelector('[name=link]:checked')?.value.replace('d:','deals:').replace('l:','leads:').split(':')||[]);
       if(!id)throw _campoInvalido('busca','Escolha um negócio ou uma empresa da lista.');
       if(isNaN(quando))throw _campoInvalido('due_at','Escolha a data e a hora.');
       await funnelApi(`/api/${alvo}/${Number(id)}/activities`,'POST',
-        {type:f.type.value,notes:f.notes.value.trim(),due_at:quando.toISOString()});
+        {type:f.type.value,notes:f.notes.value.trim(),due_at:quando.toISOString(),participant_ids:readParticipants(form)});
       await _atvCriada(onCreated);
     },
+  });
+  // A equipe pode não estar carregada: esta janela abre de qualquer tela.
+  const colegas=document.querySelector('#deal-dialog [data-colegas]');
+  loadChoices(true).then(()=>{
+    if(colegas.isConnected)colegas.outerHTML=participantsField([],deal?'':(_team||[]).find(m=>m.me)?.id);
   });
 }
 

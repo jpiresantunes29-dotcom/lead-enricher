@@ -3,15 +3,28 @@
 Uso (pip install duckdb requests):
     python scripts/base_cnpj.py baixar 2026-12     # um arquivo por vez; pode parar e retomar
     python scripts/base_cnpj.py montar 2026-12     # junta tudo em arquivos por estado
+    python scripts/base_cnpj.py montar 2026-12 SP  # refaz só os estados citados
+    python scripts/base_cnpj.py enviar 2026-12     # manda ao balde privado do R2; pode parar e retomar
+
+O envio lê do ambiente ou do .env: BASE_EMPRESAS_URL=s3://balde/pasta, BASE_EMPRESAS_CONTA,
+BASE_EMPRESAS_CHAVE e BASE_EMPRESAS_SEGREDO.
 
 Trabalha com pouco disco: cada .zip é lido em pedaços, convertido e apagado.
 O CPF mascarado e a faixa etária dos sócios não são guardados.
 """
+import hashlib
+import hmac
+import json
+import os
+import re
 import shutil
 import sys
 import time
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
+from xml.sax.saxutils import escape
 
 import duckdb
 import requests
@@ -66,7 +79,8 @@ def tipo_de(nome: str) -> str:
 
 def banco(temporaria: Path) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
-    con.execute("SET memory_limit = '4GB'")
+    con.execute(f"SET memory_limit = '{os.environ.get('BASE_MEMORIA', '4GB')}'")
+    con.execute(f"SET threads = {int(os.environ.get('BASE_TAREFAS', '4'))}")
     con.execute("SET preserve_insertion_order = false")
     con.execute(f"SET temp_directory = '{temporaria.as_posix()}'")
     return con
@@ -156,7 +170,17 @@ def etapa_baixar(mes: str) -> None:
 
 
 # ══════ MONTAR ══════
-def etapa_montar(mes: str) -> None:
+def sem_repetir(origem: str) -> str:
+    """
+    Uma linha por raiz, só das empresas do estado. A Receita às vezes manda a mesma
+    raiz duas vezes (uma completa e uma vazia, com natureza 0000), e a junção
+    repetiria cada estabelecimento dela.
+    """
+    return f"""(SELECT * FROM '{origem}' SEMI JOIN raizes USING (raiz)
+        QUALIFY row_number() OVER (PARTITION BY raiz ORDER BY {{ordem}}) = 1)"""
+
+
+def etapa_montar(mes: str, *so: str) -> None:
     pasta, final = PASTA / mes / "partes", PASTA / mes / "final"
     faltam = [n for n in ARQUIVOS if not (pasta / f"{n}.ok").exists()]
     if faltam:
@@ -165,6 +189,10 @@ def etapa_montar(mes: str) -> None:
     con, p = banco(PASTA / mes / "provisorio"), pasta.as_posix()
     ufs = [u for (u,) in con.execute(
         f"SELECT DISTINCT uf FROM '{p}/Estabelecimentos*.parquet' WHERE uf IS NOT NULL ORDER BY 1").fetchall()]
+    ufs = [u for u in ufs if not so or u in so]
+    empresas = sem_repetir(f"{p}/Empresas*.parquet").format(
+        ordem="natureza = '0000', porte IS NULL, razao DESC NULLS LAST")
+    simples = sem_repetir(f"{p}/Simples*.parquet").format(ordem="simples DESC, mei DESC")
     for uf in ufs:
         con.execute(f"""CREATE OR REPLACE TEMP TABLE est AS
             SELECT * FROM '{p}/Estabelecimentos*.parquet' WHERE uf = '{uf}'""")
@@ -177,8 +205,8 @@ def etapa_montar(mes: str) -> None:
                    e.numero, e.complemento, e.bairro, e.cep, e.uf, m.nome AS cidade,
                    e.telefone, e.telefone2, e.email
             FROM est e
-            LEFT JOIN (SELECT * FROM '{p}/Empresas*.parquet' SEMI JOIN raizes USING (raiz)) emp USING (raiz)
-            LEFT JOIN (SELECT * FROM '{p}/Simples*.parquet' SEMI JOIN raizes USING (raiz)) s USING (raiz)
+            LEFT JOIN {empresas} emp USING (raiz)
+            LEFT JOIN {simples} s USING (raiz)
             LEFT JOIN '{p}/Municipios-*.parquet' m ON m.codigo = e.municipio
             ORDER BY cidade, e.cnae, e.cnpj
         ) TO '{(final / f"empresas-{uf}.parquet").as_posix()}'
@@ -190,12 +218,183 @@ def etapa_montar(mes: str) -> None:
             ORDER BY s.raiz
         ) TO '{(final / f"socios-{uf}.parquet").as_posix()}'
           (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 50000)""")
-        print(uf, con.execute("SELECT count(*) FROM est").fetchone()[0], flush=True)
-    for nome in ("Cnaes", "Naturezas"):
-        con.execute(f"""COPY (SELECT * FROM '{p}/{nome}-*.parquet' ORDER BY codigo)
-            TO '{(final / f"{nome.lower()}.parquet").as_posix()}' (FORMAT parquet, COMPRESSION zstd)""")
+        esperadas, gravadas = con.execute(f"""SELECT (SELECT count(*) FROM est),
+            (SELECT count(*) FROM '{(final / f"empresas-{uf}.parquet").as_posix()}')""").fetchone()
+        if esperadas != gravadas:
+            raise SystemExit(f"{uf}: {gravadas} linhas gravadas, mas são {esperadas}.")
+        print(uf, gravadas, flush=True)
+    con.execute(f"""COPY (SELECT * FROM '{p}/Naturezas-*.parquet' ORDER BY codigo)
+        TO '{(final / "naturezas.parquet").as_posix()}' (FORMAT parquet, COMPRESSION zstd)""")
+    # Com quantas empresas usam cada código: a tabela da Receita traz também os extintos.
+    con.execute(f"""COPY (
+        SELECT c.codigo, c.nome, coalesce(u.empresas, 0) AS empresas FROM '{p}/Cnaes-*.parquet' c
+        LEFT JOIN (SELECT cnae AS codigo, count(*) AS empresas
+                   FROM '{final.as_posix()}/empresas-*.parquet' GROUP BY 1) u USING (codigo)
+        ORDER BY c.codigo
+    ) TO '{(final / "cnaes.parquet").as_posix()}' (FORMAT parquet, COMPRESSION zstd)""")
+    con.execute(f"""COPY (SELECT '{mes}' AS mes, count(*) AS total
+        FROM '{final.as_posix()}/empresas-*.parquet')
+        TO '{(final / "resumo.parquet").as_posix()}' (FORMAT parquet)""")
     print("MONTADO", flush=True)
 
 
+# ══════ ENVIAR ══════
+PARTE = 32 * 1024**2
+
+
+def assinar(metodo: str, host: str, caminho: str, params: dict, cabecalhos: dict, corpo: bytes,
+            chave: str, segredo: str, agora: datetime, regiao: str = "auto") -> tuple[str, dict]:
+    """Assinatura SigV4 da API S3. Devolve o endereço e os cabeçalhos prontos."""
+    quando, resumo = agora.strftime("%Y%m%dT%H%M%SZ"), hashlib.sha256(corpo).hexdigest()
+    assinados = {k.lower(): v for k, v in cabecalhos.items()}
+    assinados |= {"host": host, "x-amz-date": quando, "x-amz-content-sha256": resumo}
+    nomes = ";".join(sorted(assinados))
+    caminho = quote(caminho, safe="/-_.~")
+    busca = "&".join(f"{quote(k, safe='-_.~')}={quote(str(v), safe='-_.~')}"
+                     for k, v in sorted(params.items()))
+    pedido = "\n".join([metodo, caminho, busca,
+                        *(f"{k}:{assinados[k]}" for k in sorted(assinados)), "", nomes, resumo])
+    escopo = f"{quando[:8]}/{regiao}/s3/aws4_request"
+    texto = "\n".join(["AWS4-HMAC-SHA256", quando, escopo,
+                       hashlib.sha256(pedido.encode()).hexdigest()])
+    chave_do_dia = f"AWS4{segredo}".encode()
+    for pedaco in escopo.split("/"):
+        chave_do_dia = hmac.new(chave_do_dia, pedaco.encode(), hashlib.sha256).digest()
+    assinatura = hmac.new(chave_do_dia, texto.encode(), hashlib.sha256).hexdigest()
+    assinados.pop("host")
+    assinados["authorization"] = (f"AWS4-HMAC-SHA256 Credential={chave}/{escopo},"
+                                  f"SignedHeaders={nomes},Signature={assinatura}")
+    return f"https://{host}{caminho}" + (f"?{busca}" if busca else ""), assinados
+
+
+class Balde:
+    """O pedaço da API S3 que o envio usa."""
+
+    def __init__(self, conta: str, chave: str, segredo: str, nome: str):
+        self.host, self.nome = f"{conta}.r2.cloudflarestorage.com", nome
+        self._chave, self._segredo = chave, segredo
+
+    def pedir(self, metodo: str, arquivo: str, params: dict | None = None, corpo: bytes = b"",
+              cabecalhos: dict | None = None, aceita: tuple = (200,)):
+        erro = ""
+        for tentativa in range(6):
+            if tentativa:
+                print(f"  {erro}, tentando de novo", flush=True)
+                time.sleep(min(60, 3 * 2**tentativa))
+            url, prontos = assinar(metodo, self.host, f"/{self.nome}/{arquivo}", params or {},
+                                   cabecalhos or {}, corpo, self._chave, self._segredo,
+                                   datetime.now(UTC))
+            try:
+                # O `auth` vazio impede o requests de trocar a assinatura pela do .netrc.
+                r = requests.request(metodo, url, data=corpo, timeout=(20, 300),
+                                     headers={**prontos, "accept-encoding": "identity"},
+                                     auth=lambda pedido: pedido, allow_redirects=False)
+            except requests.RequestException as falha:
+                erro = type(falha).__name__
+                continue
+            codigo = re.search(r"<Error>.*?<Code>(\w+)</Code>", r.text or "", re.S)
+            if r.status_code in aceita and not codigo:
+                return r
+            erro = f"resposta {r.status_code}{' ' + codigo[1] if codigo else ''}"
+            if r.status_code < 500 and r.status_code not in (200, 408, 429):
+                break
+        raise SystemExit(f"O R2 não aceitou o envio ({erro}). Confira o balde e a permissão da "
+                         "chave e rode de novo: continua de onde parou.")
+
+    def guardado(self, arquivo: str) -> tuple[int, str] | None:
+        """(tamanho, sha256) do que está lá."""
+        r = self.pedir("HEAD", arquivo, aceita=(200, 404))
+        return None if r.status_code == 404 else (
+            int(r.headers["Content-Length"]), r.headers.get("x-amz-meta-sha256", ""))
+
+
+def enviar_em_partes(balde: Balde, origem: Path, destino: str, sha: str, anotacoes: Path) -> None:
+    """O número do envio e o recibo de cada parte ficam anotados no disco e conferidos no R2."""
+    abertos = json.loads(anotacoes.read_text("utf-8")) if anotacoes.exists() else {}
+    aberto, prontas = abertos.get(destino), {}
+
+    def anotar(envio: dict | None) -> None:
+        abertos.pop(destino, None)
+        nova = anotacoes.with_suffix(".novo")
+        nova.write_text(json.dumps({**abertos, **({destino: envio} if envio else {})}), "utf-8")
+        nova.replace(anotacoes)
+
+    if aberto and (aberto["sha"], aberto["parte"]) == (sha, PARTE):
+        r = balde.pedir("GET", destino, {"uploadId": aberto["id"]}, aceita=(200, 404))
+        if r.status_code == 200:
+            for parte in re.findall(r"<Part>(.*?)</Part>", r.text, re.S):
+                campos = dict(re.findall(r"<(PartNumber|ETag)>(.*?)</", parte))
+                prontas[campos["PartNumber"]] = re.sub(r"&quot;|&#34;|\"", "", campos["ETag"])
+        else:
+            aberto = None
+    elif aberto:
+        balde.pedir("DELETE", destino, {"uploadId": aberto["id"]}, aceita=(204, 404))
+        aberto = None
+    if aberto is None:
+        r = balde.pedir("POST", destino, {"uploads": ""}, cabecalhos={"x-amz-meta-sha256": sha})
+        aberto = {"id": re.search(r"<UploadId>(.*?)</UploadId>", r.text)[1], "sha": sha,
+                  "parte": PARTE, "recibos": {}}
+        anotar(aberto)
+    recibos, total = aberto["recibos"], -(-origem.stat().st_size // PARTE)
+    with origem.open("rb") as arquivo:
+        for numero in range(1, total + 1):
+            n = str(numero)
+            if n in recibos and recibos[n] == prontas.get(n):
+                continue
+            arquivo.seek((numero - 1) * PARTE)
+            r = balde.pedir("PUT", destino, {"partNumber": n, "uploadId": aberto["id"]},
+                            arquivo.read(PARTE))
+            recibos[n] = r.headers["ETag"].strip('"')
+            anotar(aberto)
+            print(f"  {origem.name}: parte {numero} de {total}", flush=True)
+    balde.pedir("POST", destino, {"uploadId": aberto["id"]}, (
+        "<CompleteMultipartUpload>" + "".join(
+            f"<Part><PartNumber>{n}</PartNumber><ETag>&quot;{escape(recibos[str(n)])}&quot;</ETag></Part>"
+            for n in range(1, total + 1)) + "</CompleteMultipartUpload>").encode())
+    anotar(None)
+
+
+def etapa_enviar(mes: str) -> None:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    conta, chave, segredo = (os.environ.get(f"BASE_EMPRESAS_{n}", "").strip()
+                             for n in ("CONTA", "CHAVE", "SEGREDO"))
+    destino = re.fullmatch(r"(?:s3|r2)://([a-z0-9-]{3,63})((?:/[\w.-]+)*)/?",
+                           os.environ.get("BASE_EMPRESAS_URL", "").strip())
+    if not (conta and chave and segredo and destino):
+        raise SystemExit("Preencha BASE_EMPRESAS_URL (s3://balde/pasta), BASE_EMPRESAS_CONTA, "
+                         "BASE_EMPRESAS_CHAVE e BASE_EMPRESAS_SEGREDO.")
+    if (outro := re.search(r"20\d{2}-\d{2}", destino[2])) and outro[0] != mes:
+        raise SystemExit(f"BASE_EMPRESAS_URL aponta para {outro[0]}, mas o envio é de {mes}.")
+    final = PASTA / mes / "final"
+    arquivos = sorted(final.glob("*.parquet"), key=lambda a: (a.name == "resumo.parquet", a.name))
+    nomes = {a.name for a in arquivos}
+    # O resumo é o último a ser gravado: sem ele, a montagem não terminou. Sobra "tmp_" é montagem em curso.
+    if (not {"resumo.parquet", "cnaes.parquet", "naturezas.parquet"} <= nomes
+            or any(n.startswith("tmp_") for n in nomes)
+            or len([n for n in nomes if n.startswith("empresas-")]) != 27
+            or len([n for n in nomes if n.startswith("socios-")]) != 27):
+        raise SystemExit(f"A base de {mes} não está completa. Rode antes: montar {mes}")
+    balde, pasta = Balde(conta, chave, segredo, destino[1]), destino[2].strip("/")
+    for arquivo in arquivos:
+        lugar = f"{pasta}/{arquivo.name}".lstrip("/")
+        with arquivo.open("rb") as aberto:
+            sha = hashlib.file_digest(aberto, "sha256").hexdigest()
+        tamanho = arquivo.stat().st_size
+        if balde.guardado(lugar) == (tamanho, sha):
+            print(f"{arquivo.name}: já estava lá", flush=True)
+            continue
+        if tamanho > PARTE:
+            enviar_em_partes(balde, arquivo, lugar, sha, PASTA / mes / "envio.json")
+        else:
+            balde.pedir("PUT", lugar, corpo=arquivo.read_bytes(),
+                        cabecalhos={"x-amz-meta-sha256": sha})
+        if balde.guardado(lugar) != (tamanho, sha):
+            raise SystemExit(f"{arquivo.name} chegou diferente do original. Rode de novo.")
+        print(f"{arquivo.name}: {tamanho / 1e6:.1f} MB enviados", flush=True)
+    print("ENVIADO", flush=True)
+
+
 if __name__ == "__main__":
-    {"baixar": etapa_baixar, "montar": etapa_montar}[sys.argv[1]](sys.argv[2])
+    {"baixar": etapa_baixar, "montar": etapa_montar, "enviar": etapa_enviar}[sys.argv[1]](*sys.argv[2:])

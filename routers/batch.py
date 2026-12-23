@@ -19,13 +19,15 @@ from models.schemas import (
 from routers.auth import get_or_create_profile
 from routers.deals import membro_atual
 from services import domain_list, jobs
+from services.permissoes import exigir
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["lote"], dependencies=[Depends(membro_atual)])
 
 
-@router.post("/batches", response_model=BatchCreateResponse)
+@router.post("/batches", response_model=BatchCreateResponse,
+             dependencies=[Depends(exigir("companies.import"))])
 @limiter.limit("6/minute")
 def criar_lote(
     request: Request,
@@ -65,7 +67,8 @@ def criar_lote(
     )
 
 
-@router.post("/batches/{batch_id}/run", response_model=BatchRunResponse)
+@router.post("/batches/{batch_id}/run", response_model=BatchRunResponse,
+             dependencies=[Depends(exigir("companies.import"))])
 @limiter.limit("60/minute")
 def rodar_lote(
     request: Request,

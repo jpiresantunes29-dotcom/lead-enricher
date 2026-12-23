@@ -31,9 +31,10 @@ from models.schemas import (
 )
 from routers.deals import membro_atual
 from services._utils import normalize_domain
-from services.empresas import empresa_visivel, lotes_visiveis, pode_excluir, visiveis
+from services.empresas import da_organizacao, dono_de, empresa_visivel, lotes_visiveis, visiveis
 from services.exporter import _sanitize
 from services.importer import parse_employee_count
+from services.permissoes import conferir_empresa, exigir, pode_mexer
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,7 @@ def update_cell(
     lead = empresa_visivel(db, user_id, body.lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Linha não encontrada.")
+    conferir_empresa(db, user_id, lead)
 
     value = body.value
     if isinstance(value, str):
@@ -297,10 +299,10 @@ def update_cell(
 def create_row(
     body: SheetRowCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(exigir("companies.create")),
 ):
     """Nova linha na planilha — o equivalente a digitar no fim do arquivo."""
-    user_id = current_user.get("sub")
+    user_id = membro.user_id
     batch = None
     if body.batch_id:
         batch = (
@@ -333,7 +335,7 @@ def create_row(
 
     last_row = (
         db.query(Lead.sheet_row)
-        .filter(visiveis(user_id),
+        .filter(da_organizacao(user_id),
                 Lead.import_batch_id == (batch.id if batch else None))
         .order_by(Lead.sheet_row.desc())
         .first()
@@ -366,7 +368,7 @@ def create_row(
 def delete_rows(
     body: SheetRowsDelete,
     db: Session = Depends(get_db),
-    membro: Member = Depends(membro_atual),
+    membro: Member = Depends(exigir("companies.delete")),
 ):
     """
     Remove linhas selecionadas (o cascade leva decisores e atividades). Tudo ou
@@ -379,10 +381,10 @@ def delete_rows(
         .filter(visiveis(membro.user_id), Lead.id.in_(body.ids[:1000]))
         .all()
     )
-    if not all(pode_excluir(membro, lead) for lead in leads):
+    if not all(pode_mexer(db, membro, "companies.delete", dono_de(lead)) for lead in leads):
         raise HTTPException(status_code=403, detail=(
-            "A seleção tem empresa cadastrada por um colega. Só quem cadastrou "
-            "ou um administrador pode excluí-la."))
+            "A seleção tem empresa de um colega. Só o responsável ou um administrador "
+            "pode excluí-la."))
     for lead in leads:
         db.delete(lead)
     db.commit()
@@ -395,7 +397,7 @@ def export_sheet(
     q: Optional[str] = Query(None),
     only: Optional[str] = Query(None, pattern="^(pending|enriched|failed)$"),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(exigir("companies.export")),
 ):
     """
     Exporta a planilha como está na tela: colunas originais na ordem original
@@ -405,7 +407,7 @@ def export_sheet(
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    user_id = current_user.get("sub")
+    user_id = membro.user_id
     batch = None
     if batch_id != "all":
         query_batch = db.query(ImportBatch).filter(

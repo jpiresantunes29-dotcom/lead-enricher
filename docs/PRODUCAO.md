@@ -180,7 +180,8 @@ Depois de conectar, cadastre o webhook no painel da Meta:
 
 - URL: a que a própria tela mostra (`https://SEU-DOMINIO/api/wa/webhook`)
 - Token de verificação: o mesmo que foi informado na tela
-- Assine o campo **messages**
+- Assine os campos **messages** e **message_template_status_update** (o segundo
+  avisa quando a Meta aprova, recusa ou pausa um modelo)
 
 O handshake tem que passar na hora. Se falhar, o token não bate.
 

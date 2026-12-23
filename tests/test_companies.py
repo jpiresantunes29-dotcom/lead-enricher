@@ -331,6 +331,7 @@ def test_linha_da_tela_escapa_o_que_vem_de_fora():
     mau = '<img src=x onerror=alert(1)>'
     empresa = {
         "id": 7, "name": mau, "domain": mau, "cnpj": None, "owner": {"id": "a", "name": mau},
+        "created_by": mau, "tags": [{"id": 1, "name": mau, "color": mau}],
         "stage": mau, "status": "imported", "tier": 1, "tier_reason": mau, "email_provider": mau,
         "hosting": mau, "employee_count": {"band": mau}, "decision_maker": {"name": mau, "title": mau},
         "deals": 0, "open_deals": 0, "open_deal_id": None, "last_activity_at": None,
@@ -342,7 +343,7 @@ const ctx={console,URLSearchParams,Date,document:{addEventListener(){}},localSto
   esc:s=>s==null?'':String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),
   logoHtml:()=>'',tierBadgeHtml:()=>'',_empTxt:l=>l.employee_count.band};
 vm.createContext(ctx);
-vm.runInContext(fs.readFileSync('static/js/companies.js','utf8'),ctx);
+for(const f of ['tags','companies'])vm.runInContext(fs.readFileSync('static/js/'+f+'.js','utf8'),ctx);
 process.stdout.write(vm.runInContext('companyRow('+process.argv[1]+')',ctx));
 """
     r = subprocess.run(["node", "-e", roteiro, json.dumps(empresa)], capture_output=True,

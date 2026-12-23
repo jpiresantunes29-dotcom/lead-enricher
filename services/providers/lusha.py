@@ -16,11 +16,10 @@ fecha exatamente esse buraco para quem já paga por ele.
 
   e-mail            1 crédito
   telefone          5 créditos
-  qualquer chamada  mínimo 1 crédito, MESMO sem resultado
+  sem resultado     não cobra (docs.lusha.com, conferido em 12/2026)
 
-Esse mínimo é o motivo de este módulo ser sempre o último passo da cascata:
-chamar a Lusha para um contato que o caminho gratuito já resolveu é crédito
-do usuário queimado à toa.
+Mesmo assim este módulo é sempre o último passo da cascata: chamar a Lusha para
+um contato que o caminho gratuito já resolveu é crédito do usuário queimado à toa.
 
 ## Limite de requisições por plano
 
@@ -31,20 +30,10 @@ do usuário queimado à toa.
 Um 429 não é erro nosso: devolvemos None e o contato segue com o que o
 gratuito conseguiu.
 
-## Onde o dado da Lusha vai parar (decisão de produto, tomada em 06/09/2026)
+## Onde o dado da Lusha vai parar
 
-O contato revelado é gravado nas tabelas globais (`Person`, `PersonEmail`,
-`PersonPhone`), que não são segmentadas por usuário. Consequência: um e-mail
-ou celular pago pela conta Lusha do usuário A passa a ser servido a qualquer
-outro usuário que busque a mesma empresa, pelo cache (`decision_finder`, fonte
--1) e pelo `reveal` a partir do cache.
-
-Isso é deliberado — a base compartilhada é o que faz o produto ficar melhor a
-cada busca. Fica registrado aqui porque tem contrapartida: contratos de
-provedores de dados B2B costumam restringir redistribuição a terceiros, então
-é um ponto a revisar se os termos da Lusha mudarem ou se houver auditoria.
-Isolar o dado por dono exigiria uma coluna de proprietário em `PersonEmail`
-e `PersonPhone` e filtro nos dois pontos de leitura.
+Só com quem pagou (`Reveal.contacts`, ver services/people/pagos.py). A equipe
+passa a ver quando a pessoa salva o contato no CRM; a base comum, nunca.
 
 ## Formato da resposta
 
@@ -64,6 +53,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.lusha.com/v2/person"
+_USO_URL = "https://api.lusha.com/v3/account/usage"
 _TIMEOUT = 8
 
 #: Confiança atribuída ao dado vindo da Lusha. Alta porque é contato verificado
@@ -107,11 +97,8 @@ def credencial_valida(api_key: str) -> bool:
         return False
     try:
         resp = requests.get(
-            _API_URL,
-            # Consulta mínima só para exercitar a autenticação. A Lusha cobra
-            # no mínimo 1 crédito por chamada, então isso custa 1 crédito do
-            # usuário — uma vez, no momento de conectar.
-            params={"firstName": "Test", "lastName": "User", "companyDomain": "lusha.com"},
+            # Consulta de saldo: exercita a chave sem gastar crédito.
+            _USO_URL,
             headers={"api_key": api_key.strip(), "Accept": "application/json"},
             timeout=_TIMEOUT,
         )
@@ -247,6 +234,13 @@ def _extract_phones(payload: dict) -> List[dict]:
     return out
 
 
+def creditos_cobrados(payload) -> Optional[int]:
+    """O que a Lusha diz ter cobrado nesta chamada. Nulo quando ela não informa."""
+    cobranca = payload.get("billing") if isinstance(payload, dict) else None
+    valor = cobranca.get("creditsCharged") if isinstance(cobranca, dict) else None
+    return int(valor) if isinstance(valor, (int, float)) and valor >= 0 else None
+
+
 def _extract_title(payload: dict) -> Optional[str]:
     for key in ("jobTitle", "title", "position", "headline"):
         value = payload.get(key)
@@ -265,6 +259,7 @@ def find_contacts(
     company_name: Optional[str] = None,
     linkedin_url: Optional[str] = None,
     api_key: Optional[str] = None,
+    erro_out: Optional[dict] = None,
     **_ignored,
 ) -> Optional[dict]:
     """
@@ -308,8 +303,13 @@ def find_contacts(
             timeout=_TIMEOUT,
         )
     except requests.RequestException as e:
-        logger.info("Lusha indisponível (segue no gratuito): %s", e)
+        logger.info("Lusha indisponível (segue no gratuito): %s", type(e).__name__)
+        if erro_out is not None:
+            erro_out["sem_resposta"] = True
         return None
+
+    if erro_out is not None:
+        erro_out["status"] = resp.status_code
 
     if resp.status_code == 401:
         logger.warning("Lusha recusou a chave do usuário (401).")
@@ -340,6 +340,7 @@ def find_contacts(
 
     return {
         "provider": "lusha",
+        "credits": creditos_cobrados(payload),
         "emails": [
             {"email": e, "status": "unknown", "confidence": CONF_LUSHA}
             for e in emails

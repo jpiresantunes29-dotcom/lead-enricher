@@ -17,6 +17,7 @@ from routers.deals import _funil, membro_atual
 from services.cadence import TZ
 from services.equipe import membros_da_organizacao, nome_do_membro
 from services.exporter import _sanitize
+from services.permissoes import alcance, condicao, exigir
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -66,9 +67,15 @@ def _funis(db: Session, membro: Member, pipeline_id: Optional[int]) -> tuple:
     return todos, [_funil(db, membro, pipeline_id)]
 
 
+def _nos_numeros(membro: Member, dono):
+    """Os totais somam o que a pessoa vê e, com "resultados da equipe", os dessas pessoas."""
+    return or_(condicao(membro, "deals.view", dono), condicao(membro, "reports.team", dono))
+
+
 def _negocios(db: Session, membro: Member, ids: list, *colunas):
     return (db.query(*colunas).select_from(Deal).join(Stage, Stage.id == Deal.stage_id)
-            .filter(Deal.org_id == membro.org_id, Stage.pipeline_id.in_(ids)))
+            .filter(Deal.org_id == membro.org_id, Stage.pipeline_id.in_(ids),
+                    _nos_numeros(membro, Deal.owner_id)))
 
 
 # ── Agregações ───────────────────────────────────────────────────────────────
@@ -121,6 +128,7 @@ def _abertos_por_etapa(db: Session, membro: Member, ids: list) -> dict:
         func.avg(func.extract("epoch", Deal.stage_since)),
     ).join(Stage, Stage.id == Deal.stage_id).filter(
         Deal.org_id == membro.org_id, Deal.status == "open", Stage.pipeline_id.in_(ids),
+        _nos_numeros(membro, Deal.owner_id),
     ).group_by(Deal.stage_id)
     return {etapa: (qtd, int(valor or 0), float(desde)) for etapa, qtd, valor, desde in linhas}
 
@@ -224,7 +232,7 @@ def _atividades(db: Session, membro: Member, ids: list, periodo: Periodo,
     do_funil = Activity.deal_id.in_(_negocios(db, membro, ids, Deal.id).scalar_subquery())
     # Atividade de empresa não tem funil: só entra na visão de todos.
     escopo = do_funil if so_do_funil else or_(do_funil, and_(
-        Activity.deal_id.is_(None),
+        Activity.deal_id.is_(None), _nos_numeros(membro, Activity.user_id),
         Activity.user_id.in_(
             db.query(Member.user_id).filter(Member.org_id == membro.org_id).scalar_subquery())))
     linhas = (db.query(Activity.type, func.count(Activity.id))
@@ -239,17 +247,19 @@ def _quantos(*condicoes):
 
 
 def _visiveis(db: Session, membro: Member) -> list:
-    """Vendedor só enxerga a própria linha; o administrador vê a equipe toda."""
+    """De quem são as linhas por pessoa: sem papel, o vendedor só enxerga a própria."""
     todos = membros_da_organizacao(db, membro.org_id, so_ativos=False)
-    return todos if membro.role == "admin" else [m for m in todos if m.user_id == membro.user_id]
+    donos = alcance(db, membro, "reports", "team")
+    return [m for m in todos if donos is None or m.user_id in donos]
 
 
 def _linhas_de_atividade(db: Session, membro: Member, periodo: Periodo) -> list:
     """(pessoa, tipo, criadas, concluídas, atrasadas), sem notas."""
     da_organizacao = or_(
-        Activity.deal_id.in_(db.query(Deal.id).filter(Deal.org_id == membro.org_id)
-                             .scalar_subquery()),
-        and_(Activity.deal_id.is_(None), Activity.user_id.in_(
+        Activity.deal_id.in_(db.query(Deal.id).filter(
+            Deal.org_id == membro.org_id, _nos_numeros(membro, Deal.owner_id)).scalar_subquery()),
+        and_(Activity.deal_id.is_(None), _nos_numeros(membro, Activity.user_id),
+             Activity.user_id.in_(
             db.query(Member.user_id).filter(Member.org_id == membro.org_id).scalar_subquery())))
     criada = periodo.contem(Activity.created_at)
     concluida = periodo.contem(Activity.completed_at)
@@ -316,7 +326,10 @@ def _equipe(db: Session, membro: Member, periodo: Periodo) -> dict:
 
 
 def _orcamentos(db: Session, membro: Member, periodo: Periodo) -> dict:
-    do_periodo = (Quote.org_id == membro.org_id, periodo.contem(Quote.created_at))
+    do_periodo = (
+        Quote.org_id == membro.org_id, periodo.contem(Quote.created_at),
+        Quote.deal_id.in_(db.query(Deal.id).filter(
+            Deal.org_id == membro.org_id, _nos_numeros(membro, Deal.owner_id)).scalar_subquery()))
     situacoes = {s: _soma() for s in SITUACOES}
     for situacao, qtd, soma in db.query(
         Quote.status, func.count(Quote.id), func.sum(Quote.total_cents)
@@ -406,7 +419,7 @@ def _pessoa(p: dict) -> str:
 
 @router.get("/activities.csv")
 def atividades_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
-                   membro: Member = Depends(membro_atual)):
+                   membro: Member = Depends(exigir("reports.export"))):
     d = _atividades_do_periodo(db, membro, periodo)
     grupos = [("Tipo", TIPOS.get(t["type"], t["type"]), t) for t in d["types"]]
     grupos += [("Pessoa", _pessoa(p), p) for p in d["people"]]
@@ -416,7 +429,7 @@ def atividades_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
 
 @router.get("/team.csv")
 def equipe_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
-               membro: Member = Depends(membro_atual)):
+               membro: Member = Depends(exigir("reports.export"))):
     linhas = [["Responsável", "Abertos", "Valor aberto (R$)", "Ganhos", "Valor ganho (R$)",
                "Perdidos", "Valor perdido (R$)", "Taxa de ganho (%)", "Atividades concluídas"]]
     for p in _equipe(db, membro, periodo)["people"]:
@@ -431,7 +444,7 @@ def equipe_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
 
 @router.get("/quotes.csv")
 def orcamentos_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
-                   membro: Member = Depends(membro_atual)):
+                   membro: Member = Depends(exigir("reports.export"))):
     d = _orcamentos(db, membro, periodo)
     linhas = [["Grupo", "Nome", "Quantidade", "Valor (R$)"]]
     linhas += [["Situação", SITUACOES[s["status"]], s["count"], _reais(s["value_cents"])]
@@ -443,7 +456,8 @@ def orcamentos_csv(periodo: Periodo = Depends(), db: Session = Depends(get_db),
 
 @router.get("/sales.csv")
 def vendas_csv(periodo: Periodo = Depends(), pipeline_id: Optional[int] = Query(None),
-               db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
+               db: Session = Depends(get_db),
+               membro: Member = Depends(exigir("reports.export"))):
     """Negócios encerrados no período, do mais recente para o mais antigo."""
     ids = [f.id for f in _funis(db, membro, pipeline_id)[1]]
     linhas = (
@@ -452,7 +466,8 @@ def vendas_csv(periodo: Periodo = Depends(), pipeline_id: Optional[int] = Query(
         .join(Pipeline, Pipeline.id == Stage.pipeline_id)
         .outerjoin(Lead, Lead.id == Deal.lead_id)
         .outerjoin(Contact, and_(Contact.id == Deal.contact_id, Contact.org_id == membro.org_id))
-        .filter(Deal.status.in_(("won", "lost")), periodo.contem(Deal.closed_at))
+        .filter(Deal.status.in_(("won", "lost")), periodo.contem(Deal.closed_at),
+                condicao(membro, "deals.view", Deal.owner_id))
         .order_by(Deal.closed_at.desc(), Deal.id.desc())
         .limit(LIMITE_DO_CSV + 1).all()
     )

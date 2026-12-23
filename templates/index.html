@@ -12,7 +12,7 @@
   <link rel="preload" href="/static/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/fonts/fonts.css?v=1" />
   <link rel="stylesheet" href="/static/css/tokens.css?v=2" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=53" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=54" />
 <link rel="stylesheet" href="/static/css/shell.css?v=5">
 <link rel="stylesheet" href="/static/css/contacts.css?v=1">
 <link rel="stylesheet" href="/static/css/tags.css?v=1">
@@ -20,8 +20,9 @@
 <link rel="stylesheet" href="/static/css/reports.css?v=2">
 <link rel="stylesheet" href="/static/css/products.css?v=1">
 <link rel="stylesheet" href="/static/css/filters.css?v=1">
-<link rel="stylesheet" href="/static/css/custom-fields.css?v=1">
+<link rel="stylesheet" href="/static/css/custom-fields.css?v=2">
 <link rel="stylesheet" href="/static/css/message-templates.css?v=1">
+<link rel="stylesheet" href="/static/css/email-box.css?v=1">
 <link rel="stylesheet" href="/static/css/quote-link.css?v=1">
 <link rel="stylesheet" href="/static/css/price-tables.css?v=1">
 <link rel="stylesheet" href="/static/css/booking.css?v=1">
@@ -29,13 +30,20 @@
 <link rel="stylesheet" href="/static/css/stage-tasks.css?v=1">
 <link rel="stylesheet" href="/static/css/lead-forms.css?v=1">
 <link rel="stylesheet" href="/static/css/conversation-team.css?v=1">
+<link rel="stylesheet" href="/static/css/atendimento.css?v=1">
 <link rel="stylesheet" href="/static/css/cnpj.css?v=1">
 <link rel="stylesheet" href="/static/css/crm-match.css?v=1">
 <link rel="stylesheet" href="/static/css/quem-decide.css?v=1">
 <link rel="stylesheet" href="/static/css/mfa.css?v=1">
-<link rel="stylesheet" href="/static/css/companies.css?v=1">
-<link rel="stylesheet" href="/static/css/company-page.css?v=1">
+<link rel="stylesheet" href="/static/css/companies.css?v=2">
+<link rel="stylesheet" href="/static/css/encontrar.css?v=1">
+<link rel="stylesheet" href="/static/css/creditos.css?v=1">
+<link rel="stylesheet" href="/static/css/privacidade.css?v=1">
+<link rel="stylesheet" href="/static/css/papeis.css?v=1">
+<link rel="stylesheet" href="/static/css/importar-negocios.css?v=1">
+<link rel="stylesheet" href="/static/css/company-page.css?v=2">
 <link rel="stylesheet" href="/static/css/my-work.css?v=1">
+<link rel="stylesheet" href="/static/css/deal-detail.css?v=1">
 </head>
 <body class="app-body">
 
@@ -125,7 +133,7 @@
   <nav class="sb-nav" id="app-nav"></nav>
   <div id="nav-ajustes"></div>
 </aside>
-<script src="/static/js/menu.js?v=1"></script>
+<script src="/static/js/menu.js?v=2"></script>
 
 <!-- ══════════════════════════════════
      CONTEÚDO — topbar explica a página atual,
@@ -151,6 +159,7 @@
       </div>
 
       <div class="tb-slot" data-slot="negocios">
+        <button type="button" class="btn-outline" id="btn-import-deals" onclick="openDealImport()">Importar</button>
         <button type="button" class="btn-outline" onclick="openDealForm()">Novo negócio</button>
       </div>
 
@@ -393,6 +402,7 @@
   </section>
 
   <!-- ── VIEW: HISTÓRICO ── -->
+  <section class="view view--wide" id="view-encontrar"><div id="encontrar-body"></div></section>
   <section class="view view--wide" id="view-empresas"><div id="empresas-body"></div></section>
 
   <!-- ── VIEW: CONFIGURAÇÕES ── -->
@@ -494,34 +504,43 @@
 <script src="/static/vendor/supabase.js?v=2.112.0"></script>
 <script src="/static/js/theme.js?v=1"></script>
 <script src="/static/js/auth.js?v=1"></script>
-<script src="/static/js/app.js?v=57"></script>
+<script src="/static/js/app.js?v=58"></script>
 {# Grade da planilha: vive em arquivo próprio porque é o único trecho do app
    com edição célula a célula e teclado próprio. #}
 <script src="/static/js/sheet.js?v=25"></script>
-<script src="/static/js/deals.js?v=8"></script>
-<script src="/static/js/contacts.js?v=5"></script>
-<script src="/static/js/tags.js?v=1"></script>
-<script src="/static/js/team.js?v=1"></script>
-<script src="/static/js/filters.js?v=1"></script>
-<script src="/static/js/activities.js?v=2"></script>
-<script src="/static/js/my-work.js?v=1"></script>
-<script src="/static/js/companies.js?v=1"></script>
+<script src="/static/js/deals.js?v=9"></script>
+<script src="/static/js/deal-files.js?v=1"></script>
+<script src="/static/js/contacts.js?v=6"></script>
+<script src="/static/js/tags.js?v=2"></script>
+<script src="/static/js/team.js?v=2"></script>
+<script src="/static/js/filters.js?v=2"></script>
+<script src="/static/js/activities.js?v=3"></script>
+<script src="/static/js/my-work.js?v=2"></script>
+<script src="/static/js/companies.js?v=2"></script>
+<script src="/static/js/encontrar.js?v=1"></script>
+<script src="/static/js/creditos.js?v=1"></script>
+<script src="/static/js/encontrar-pessoas.js?v=1"></script>
+<script src="/static/js/importar-negocios.js?v=1"></script>
+<script src="/static/js/privacidade.js?v=1"></script>
+<script src="/static/js/papeis.js?v=1"></script>
 <script src="/static/js/products.js?v=1"></script>
-<script src="/static/js/custom-fields.js?v=1"></script>
+<script src="/static/js/custom-fields.js?v=2"></script>
 <script src="/static/js/catalog.js?v=2"></script>
 <script src="/static/js/reports.js?v=2"></script>
 <script src="/static/js/message-templates.js?v=1"></script>
+<script src="/static/js/email-box.js?v=1"></script>
 <script src="/static/js/quote-link.js?v=1"></script>
 <script src="/static/js/price-tables.js?v=1"></script>
 <script src="/static/js/booking.js?v=1"></script>
 <script src="/static/js/notifications.js?v=1"></script>
 <script src="/static/js/stage-tasks.js?v=1"></script>
 <script src="/static/js/lead-forms.js?v=1"></script>
-<script src="/static/js/conversation-team.js?v=1"></script>
+<script src="/static/js/conversation-team.js?v=2"></script>
+<script src="/static/js/atendimento.js?v=1"></script>
 <script src="/static/js/cnpj.js?v=1"></script>
-<script src="/static/js/crm-match.js?v=1"></script>
-<script src="/static/js/quem-decide.js?v=1"></script>
-<script src="/static/js/company-page.js?v=1"></script>
+<script src="/static/js/crm-match.js?v=2"></script>
+<script src="/static/js/quem-decide.js?v=2"></script>
+<script src="/static/js/company-page.js?v=2"></script>
 <script src="/static/js/mfa.js?v=1"></script>
 <script src="/static/js/shell.js?v=5"></script>
 </body>

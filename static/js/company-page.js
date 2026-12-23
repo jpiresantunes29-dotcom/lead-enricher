@@ -4,10 +4,12 @@
    Usa de app.js: esc, loadCadencia, loadPopularContacts, loadTodayFollowupsCount, _toast,
    ACT_LABELS, STEP_LABELS e OUT_LABELS; de deals.js: funnelApi, dealDialog, dealMoney,
    dealWhen, dealLocal, dealDay e _campoInvalido; de activities.js: ATV_TIPOS;
-   de contacts.js: contactPhone; de tags.js: tagChips. */
+   de contacts.js: contactPhone; de tags.js: tagChips, ownerAndTags e loadChoices;
+   de email-box.js: renderEmails e openEmailComposer; de custom-fields.js: customFieldsView;
+   de companies.js: openCompanyForm e openCompanyMergePick. */
 
 const CP_ABAS={resumo:'Resumo',pessoas:'Pessoas',negocios:'Negócios',atividades:'Atividades',tecnologia:'Tecnologia'};
-let _cp=null;   // {id,aba,dados,erro,carga,buscou}
+let _cp=null;   // {id,aba,dados,erro,carga,buscou,emails}
 
 const _cpEl=id=>document.getElementById(id);
 const _cpPainel=aba=>document.querySelector(`#results-section .cp-painel[data-aba="${aba}"]`);
@@ -16,7 +18,7 @@ const _cpEspera='<div class="cp-bloco" role="status"><div class="deal-skel curto
 /* ══════ MONTAGEM ══════ */
 /* `novo`: empresa recém-pesquisada, sempre aberta no Resumo. */
 function companyPage(data,novo){
-  _cp={id:data.id,aba:null,dados:null,erro:'',carga:0,buscou:false};
+  _cp={id:data.id,aba:null,dados:null,erro:'',carga:0,buscou:false,emails:false};
   document.querySelector('#results-section .result-card').classList.add('cp');
 
   _cpEl('cp-abas').innerHTML=`<div class="cp-abas" role="tablist" aria-label="Partes da ficha" onkeydown="_cpTecla(event)">${
@@ -30,9 +32,16 @@ function companyPage(data,novo){
 
   _cpEl('cp-acoes').insertAdjacentHTML('beforeend',`
     <button type="button" class="btn-outline" onclick="openCompanyActivity()">Agendar atividade</button>
+    <button type="button" class="btn-outline" id="cp-email" onclick="openEmailComposer({leadId:_cp.id})" hidden>E-mail</button>
     <span id="cp-zap"></span>
     <details class="cp-mais" onkeydown="_cpMaisTecla(event)"><summary class="btn-outline">Mais opções</summary><div class="cp-menu"></div></details>`);
   document.querySelector('.cp-menu').append(_cpEl('lead-actions'));
+  _cpEl('lead-actions').insertAdjacentHTML('beforebegin',`<div class="cp-menu-acoes">
+    <button type="button" class="la-btn" id="cp-editar" onclick="openCompanyEdit()" hidden>Editar dados</button>
+    <button type="button" class="la-btn" id="cp-unir" onclick="openCompanyUnion()" hidden>Unir com outra empresa</button></div>`);
+  _cpEl('quem-decide').insertAdjacentHTML('afterend','<div class="cp-bloco cp-cadastro" id="cp-cadastro" hidden><p class="deal-notice" role="status" hidden></p><div id="cp-dados"></div></div>');
+
+  _cpEl('timeline-box').insertAdjacentHTML('afterend','<div class="cp-bloco cp-emails"><h4>E-mails</h4><div id="cp-emails"></div></div>');
 
   _cpAltura();
   const pedida=/^#lead-(\d+)\/(\w+)$/.exec(location.hash);
@@ -71,11 +80,9 @@ function _cpAbrir(aba){
   }
   const b=_cpEl('cp-t-'+aba),trilho=b.parentElement;
   trilho.scrollLeft=b.offsetLeft-(trilho.clientWidth-b.offsetWidth)/2;
-  if(aba==='pessoas'){
-    // Quem só passa pela aba com as setas não dispara a busca.
-    const cp=_cp;
-    setTimeout(()=>{if(_cp===cp&&cp.aba==='pessoas')_cpOutros();},300);
-  }
+  // Quem só passa pela aba com as setas não dispara a busca.
+  const cp=_cp,abre={pessoas:_cpOutros,atividades:_cpEmails}[aba];
+  if(abre)setTimeout(()=>{if(_cp===cp&&cp.aba===aba)abre();},300);
 }
 
 function companyTab(aba){
@@ -125,6 +132,57 @@ async function companyData(){
     cp.erro=e.message;
   }
   _cpDesenhar();
+  if(!cp.dados||cp.escolhas)return;
+  // As listas de etiquetas e de pessoas servem para todas as fichas.
+  cp.escolhas=true;
+  await loadChoices(true);
+  if(cp===_cp)_cpCadastro();
+}
+
+/* ══════ RESPONSÁVEL, ETIQUETAS E CAMPOS ══════ */
+TAG_ALVO.company={caminho:'/api/companies/',ficha:()=>_cp?.dados?{..._cp.dados,id:_cp.id}:null,recarregar:()=>companyData(),nome:'esta empresa'};
+
+function _cpCadastro(){
+  const d=_cp.dados,el=_cpEl('cp-cadastro');
+  if(!d||!el)return;
+  el.hidden=false;
+  // A empresa tem regra própria: trocar o responsável não tira o acesso de quem trocou.
+  _cpEl('cp-dados').innerHTML=ownerAndTags('company').replace("openOwnerChange('company')",'openCompanyOwner()')
+    +(d.can_edit?'<button type="button" class="btn-link" onclick="openCompanyEdit()">Editar dados da empresa</button>':'')
+    +(typeof customFieldsView==='function'?customFieldsView(d.custom_fields):'');
+  _cpEl('cp-editar').hidden=!d.can_edit;
+  _cpEl('cp-unir').hidden=!d.can_merge;
+  _cpEl('cp-email').hidden=!d.can_email;
+}
+
+function openCompanyOwner(){
+  const {id,dados}=_cp;
+  dealDialog({
+    titulo:'Trocar responsável',acao:'Trocar',
+    campos:`${ownerField(dados.owner.id)}<p>As tarefas em aberto do responsável atual passam junto. Os negócios continuam com quem estão.</p>`,
+    enviar:async form=>{
+      const r=await funnelApi(`/api/companies/${id}/owner`,'PATCH',{owner_id:readOwner(form)});
+      if(_cp.id===id)await _cpMudou(`Responsável agora: ${r.owner.name}.`);
+    },
+  });
+}
+
+/* Nome, site e telefone aparecem em toda a ficha: depois de salvar, ela abre de novo. */
+function openCompanyEdit(){
+  const {id,dados}=_cp;
+  openCompanyForm({id,company:dados.company,custom_fields:dados.custom_fields},()=>{
+    _toast('Dados salvos.');
+    if(_cp.id===id)openLead(id);
+  });
+}
+
+function openCompanyUnion(){
+  const {id,dados:{company:c}}=_cp;
+  openCompanyMergePick({id,name:c.name||c.site||'',domain:c.site},fica=>{
+    _toast('Empresas unidas.');
+    if(fica===id)openLead(id);
+    else nav('lead-'+fica);
+  });
 }
 
 function _cpDesenhar(){
@@ -136,9 +194,9 @@ function _cpDesenhar(){
     return;
   }
   const abertos=d.deals.filter(n=>n.status==='open');
-  // Quem responde pela empresa é quem negocia com ela; sem negócio, vale quem cadastrou.
-  const donos=[...new Set(abertos.map(n=>n.owner.name))];
-  _cpEl('cp-dono').textContent=donos.length?`· ${donos.length>1?'Responsáveis':'Responsável'}: ${donos.join(', ')}`:`· Cadastrada por ${d.created_by}`;
+  _cpEl('cp-dono').textContent=`${currentLeadData?.domain?'· ':''}Responsável: ${d.owner.name}`;
+  _cpEl('cp-dono').title=`Cadastrada por ${d.created_by}`;
+  _cpCadastro();
   if(d.stage&&currentLeadData?.id===_cp.id&&currentLeadData.stage!==d.stage){
     currentLeadData.stage=d.stage;
     renderTierHeader(currentLeadData);
@@ -195,6 +253,18 @@ function _cpOutros(){
 }
 
 function companyFindPeople(){_cp.buscou=true;loadPopularContacts();}
+
+/* ══════ E-MAILS ══════ */
+function _cpEmails(){
+  if(_cp.emails||!_cp.id)return;
+  _cp.emails=true;
+  renderEmails(_cpEl('cp-emails'),{leadId:_cp.id});
+}
+
+/* O e-mail pode criar uma tarefa de retorno na empresa. */
+document.addEventListener('email-enviado',()=>{
+  if(_cp?.dados&&_cpEl('cp-emails'))companyData();
+});
 
 /* ══════ ATIVIDADES ══════ */
 const _cpTipo=a=>STEP_LABELS[a.step]?`${STEP_LABELS[a.step]} · ${ACT_LABELS[a.type]||a.type}`:ACT_LABELS[a.type]||a.type;

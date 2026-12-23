@@ -12,6 +12,7 @@ from routers.deals import membro_atual, nomes_da_equipe, travar_organizacao, utc
 from services import modelos_de_mensagem as modelos
 from services.busca import contem
 from services.entrada import sem_nulo, texto
+from services.permissoes import condicao
 
 router = APIRouter(prefix="/api/message-templates", tags=["message_templates"])
 
@@ -72,17 +73,23 @@ def _modelo(db: Session, membro: Member, template_id: int, mudar: bool = False) 
 
 
 def _alvo(db: Session, membro: Member, contact_id: Optional[int], deal_id: Optional[int]):
-    """Contato e negócio da organização. Sem contato informado, vale o do negócio."""
+    """
+    Contato e negócio que a pessoa pode ver. Sem contato informado, vale o do
+    negócio; se ele for de um colega e estiver escondido, o texto sai sem ele.
+    """
     contato = negocio = None
     if deal_id is not None:
-        negocio = db.query(Deal).filter(Deal.id == deal_id, Deal.org_id == membro.org_id).first()
+        negocio = db.query(Deal).filter(
+            Deal.id == deal_id, Deal.org_id == membro.org_id,
+            condicao(membro, "deals.view", Deal.owner_id)).first()
         if negocio is None:
             raise HTTPException(status_code=404, detail="Negócio não encontrado.")
     pedido = contact_id if contact_id is not None else (negocio.contact_id if negocio else None)
     if pedido is not None:
         contato = db.query(Contact).filter(
-            Contact.id == pedido, Contact.org_id == membro.org_id).first()
-        if contato is None:
+            Contact.id == pedido, Contact.org_id == membro.org_id,
+            condicao(membro, "contacts.view", Contact.owner_id)).first()
+        if contato is None and contact_id is not None:
             raise HTTPException(status_code=404, detail="Pessoa não encontrada.")
     return contato, negocio
 
@@ -155,7 +162,8 @@ def listar(
     nomes = nomes_da_equipe(db, membro.org_id)
     return {"templates": [_saida(m, membro, nomes) for m in lista], "total": len(lista),
             "limit": modelos.LIMITE_DE_MODELOS, "variables": list(modelos.VARIAVEIS),
-            "blocked": modelos.bloqueado(db, contato)}
+            "blocked": bool(modelos.impedimento(db, contato, channel)) if channel
+            else modelos.bloqueado(db, contato)}
 
 
 @router.post("", status_code=201)
@@ -232,8 +240,8 @@ def preencher(template_id: int, body: Alvo, db: Session = Depends(get_db),
     modelo = _modelo(db, membro, template_id)
     contato, negocio = _alvo(db, membro, body.contact_id, body.deal_id)
     # Quem pediu para sair não recebe texto pronto.
-    if modelos.bloqueado(db, contato):
-        return {"blocked": True, "message": modelos.AVISO_BLOQUEADO,
+    if motivo := modelos.impedimento(db, contato, modelo.channel):
+        return {"blocked": True, "message": motivo,
                 "channel": modelo.channel, "subject": None, "body": "", "missing": []}
     valores = modelos.valores_de(membro, contato, negocio)
     assunto, vazias_assunto = modelos.preencher(modelo.subject or "", valores)

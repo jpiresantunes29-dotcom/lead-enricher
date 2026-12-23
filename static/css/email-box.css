@@ -1,0 +1,46 @@
+/* Caixa de e-mail (static/js/email-box.js). Base em styles.css (.deal-*, .panel). */
+.eb{display:grid;gap:var(--space-3);min-width:0}
+.eb .deal-notice{margin:0}
+.eb .deal-notice[hidden]{display:none}
+.eb [data-eb-corpo]{display:grid;gap:var(--space-3);min-width:0}
+.eb-topo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3)}
+.eb-topo p{flex:1 1 260px;min-width:0}
+.eb-lista{display:grid;gap:var(--space-3);margin:0;padding:0;list-style:none;min-width:0}
+.eb-conta{display:grid;gap:var(--space-2);min-width:0;padding:var(--space-4)}
+.eb-linha{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0}
+.eb-linha strong,.eb-linha a{min-width:0;overflow-wrap:anywhere}
+.eb-linha time{color:var(--text-2)}
+.eb .deal-muted,.eb-janela .deal-muted,.eb-ajuda~.deal-muted{color:var(--text-2)}
+.eb-quebra{overflow-wrap:anywhere}
+.eb-alerta{padding:var(--space-2) var(--space-3);border-radius:var(--radius-md);background:var(--warn-bg);color:var(--warn);overflow-wrap:anywhere}
+.eb-alerta[hidden],.eb-janela [hidden]{display:none}
+.eb-ajuda{color:var(--text-2)}
+.eb-ajuda:empty{display:none}
+
+/* ── Histórico ── */
+.eb-msg{min-width:0;padding:var(--space-3) var(--space-4)}
+.eb-msg.chegou{border-left:3px solid var(--accent)}
+.eb-msg summary{display:grid;gap:var(--space-1);min-height:44px;align-content:center;cursor:pointer;list-style:none}
+.eb-msg summary::-webkit-details-marker{display:none}
+.eb-sub{color:var(--text-2);overflow-wrap:anywhere}
+.eb-msg details[open]>summary{margin-bottom:var(--space-3)}
+.eb-msg details>:not(summary){margin-bottom:var(--space-3)}
+.eb-texto{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ── Janelas ── */
+.eb-janela[open]{display:grid;gap:var(--space-4)}
+.eb-janela [data-eb-janela]{display:grid;gap:var(--space-3);min-width:0}
+.eb-janela .deal-check{flex-wrap:wrap;margin:0}
+.eb-janela .deal-check input[type=number]{width:72px}
+.eb-previa{padding:var(--space-3);border:1px solid var(--border-2);border-radius:var(--radius-md);min-width:0}
+.eb-previa summary,.eb-servidor summary{cursor:pointer}
+.eb-previa p{margin-top:var(--space-2)}
+.eb-assunto{font-weight:600;overflow-wrap:anywhere}
+.eb-servidor>:not(summary){margin-top:var(--space-3)}
+.eb-grade{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:var(--space-3)}
+.eb :focus-visible,.eb-previa summary:focus-visible,.eb-servidor summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:480px){
+  .eb-grade{grid-template-columns:minmax(0,1fr)}
+  .eb-topo .btn-primary{width:100%;justify-content:center}
+  .eb .deal-row-act .btn-link{min-height:44px}
+}
