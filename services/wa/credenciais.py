@@ -143,6 +143,15 @@ def do_usuario(db: Session, user_id: str) -> Credenciais:
     return Credenciais(origem=ORIGEM_CONTA)
 
 
+def segredos_da_conta(db: Session, contas: list) -> list:
+    """[(user_id, App Secret)] das conexões ativas destas contas (WABA) com segredo próprio."""
+    if not contas:
+        return []
+    conexoes = db.query(WhatsAppConnection).filter(
+        WhatsAppConnection.waba_id.in_(contas), WhatsAppConnection.is_active.is_(True)).all()
+    return [(c.user_id, c.app_secret) for c in conexoes if c.app_secret and c.app_secret != ILEGIVEL]
+
+
 def por_phone_number_id(db: Session, phone_number_id: str):
     """
     De quem é o número que recebeu a mensagem.

@@ -24,7 +24,7 @@ from services.campos import (
     Valores, campos_da_organizacao, campos_para_tela, sugerir_colunas_dos_campos, texto_do_valor,
     validar_campos,
 )
-from services.consentimentos import base_padrao
+from services.consentimentos import base_padrao, guardar_recusas, permissoes
 from services.contatos import (
     AVISO_BLOQUEIO, BaseLegal, Cargo, Cpf, DadosDoContato, Email, Nome, Origem, Telefone,
     buscar_duplicado, esta_bloqueado, novo_contato,
@@ -253,6 +253,8 @@ def em_lote(body: Lote, db: Session = Depends(get_db), membro: Member = Depends(
     if ids:
         alvo = db.query(Contact).filter(Contact.org_id == membro.org_id, Contact.id.in_(ids))
         if body.action == "delete":
+            saem = set(ids)
+            guardar_recusas(db, [c for c in contatos if c.id in saem])
             db.query(Deal).filter(Deal.org_id == membro.org_id, Deal.contact_id.in_(ids)).update(
                 {Deal.contact_id: None}, synchronize_session=False)
             soltar_todas(db, contact_tags, ids)
@@ -379,6 +381,7 @@ def detalhe(contact_id: int, db: Session = Depends(get_db),
                 .order_by(Deal.id.desc()).limit(100).all())
     return {**_saida(db, contato), "can_edit": pode_mexer(db, membro, "contacts.edit", contato.owner_id),
             "can_delete": pode_mexer(db, membro, "contacts.delete", contato.owner_id),
+            "refused": [canal for canal, (livre, _) in permissoes(db, contato).items() if not livre],
             "custom_fields": campos_para_tela(db, membro.org_id, "contact", contato.custom),
             "deals": [{"id": n.id, "title": n.title, "value_cents": n.value_cents,
                        "status": n.status} for n in negocios]}
@@ -408,6 +411,7 @@ def editar(contact_id: int, body: ContactUpdate, db: Session = Depends(get_db),
 def excluir(contact_id: int, db: Session = Depends(get_db),
             membro: Member = Depends(membro_atual)):
     contato = _contato(db, membro, contact_id, "delete")
+    guardar_recusas(db, [contato])
     db.query(Deal).filter(Deal.contact_id == contato.id).update({Deal.contact_id: None})
     soltar_todas(db, contact_tags, [contato.id])
     db.delete(contato)

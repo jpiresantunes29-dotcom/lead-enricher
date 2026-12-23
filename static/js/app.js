@@ -2336,6 +2336,13 @@ async function enviarResposta(id){
   try{
     const resp=await authFetch(`/api/wa/conversations/${id}/reply`,{method:'POST',body:JSON.stringify({texto})});
     const json=await resp.json();
+    // Sem confirmação da Meta o texto fica no histórico: devolvê-lo ao campo convidaria a repetir.
+    if(resp.status===504){
+      await abrirConversa(id,true);
+      const aviso=document.getElementById('cv-msg');
+      if(aviso&&_conversaAberta===id){aviso.className='cv-reply-sub sub-err';aviso.textContent=json.detail||'O envio não foi confirmado.';}
+      return;
+    }
     if(!resp.ok){
       campo.value=texto;autoCrescer(campo);
       msg.className='cv-reply-sub sub-err';msg.textContent=json.detail||'Não foi possível enviar.';
@@ -3755,7 +3762,7 @@ function _cardWhatsApp(wa){
     </div>
 
     <div class="panel panel-pad">
-      ${_setHead(IC_PLUG,'Webhook de respostas','Cadastre na Meta (WhatsApp → Configuração → Webhook) e assine <strong>messages</strong>.')}
+      ${_setHead(IC_PLUG,'Webhook de respostas','Cadastre na Meta (WhatsApp → Configuração → Webhook) e assine <strong>messages</strong> e <strong>message_template_status_update</strong> (avisa quando um modelo é aprovado).')}
       <div class="set-row set-row--stack">
         <span class="set-lbl">URL do webhook</span>
         <span class="set-val set-val--code">${esc(wa.webhook_url||'')}</span>

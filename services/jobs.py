@@ -24,9 +24,10 @@ from typing import List, Optional
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
-from models.database import Job, Lead, Profile, RELATIONSHIP_LEAD, utcnow
+from models.database import Job, Lead, Member, Profile, RELATIONSHIP_LEAD, utcnow
 from services import enrichment_service
 from services._utils import normalize_domain
+from services.permissoes import pode
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +308,16 @@ def _start_enrich_job(db: Session, pool: ThreadPoolExecutor, job: Job):
         job.status = STATUS_FAILED
         job.result = enrichment_service.RESULT_ERROR
         job.error = "perfil inexistente"
+        job.finished_at = utcnow()
+        db.commit()
+        return None
+
+    # O papel pode ter mudado com o lote na fila, e a rotina diária não passa pela rota.
+    membro = db.get(Member, job.user_id)
+    if membro is not None and not pode(membro, "companies.import"):
+        job.status = STATUS_FAILED
+        job.result = enrichment_service.RESULT_ERROR
+        job.error = "sem permissão para importar empresas"
         job.finished_at = utcnow()
         db.commit()
         return None

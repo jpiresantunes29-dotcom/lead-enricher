@@ -132,6 +132,8 @@ class Salvar(BaseModel):
     id: Optional[Identidade] = None
     dm_id: Optional[int] = None
     person: Optional[Socio] = None
+    #: O `seal` da pessoa na busca: traz o LinkedIn, que acha a compra feita na ficha.
+    seal: Optional[Annotated[str, Field(max_length=4000)]] = None
     lead_id: Optional[int] = None
     allow_duplicate: bool = False
 
@@ -329,7 +331,7 @@ def _pessoas(db: Session, membro: Member, contatos: List[dict]) -> List[dict]:
     livres = pagos.sem_bloqueados(db, {i: {"linkedin_url": p.linkedin_url}
                                        for i, p in pedidos.items()})
     meus = pagos.ja_pagos(db, membro.user_id, [pedidos[i] for i in livres])
-    salvos = pagos.no_crm(db, membro, meus)
+    salvos = pagos.no_crm(db, membro, [pedidos[i] for i in meus], meus)
     return [{
         "id": i, "name": c.get("name"), "title": c.get("title"), "seniority": c.get("seniority"),
         "department": AREAS.get(c.get("department"), c.get("department")),
@@ -509,7 +511,7 @@ def _aceito(limpar, valores) -> Optional[str]:
 
 
 def _origem(db: Session, membro: Member, body: Salvar):
-    """(dados da pessoa, identidade da compra, contato da ficha, empresa)."""
+    """(dados da pessoa, pedido da compra, contato da ficha, empresa)."""
     if body.person:
         return body.person.model_dump(), None, None, body.lead_id
     if body.dm_id is not None:
@@ -519,7 +521,10 @@ def _origem(db: Session, membro: Member, body: Salvar):
         dm = (db.query(DecisionMaker).join(Lead, DecisionMaker.lead_id == Lead.id)
               .filter(DecisionMaker.lusha_contact_id == body.id, condicao_de_empresas(membro))
               .order_by(DecisionMaker.id.desc()).first())
-        pedido = _pedido(body.id, None)
+        conhecido = (_dos_selos(membro.user_id, {body.id: body.seal or ""}).get(body.id)
+                     or _conhecidos(membro.user_id).get(body.id)
+                     or (dm and {"linkedin_url": dm.linkedin_url}))
+        pedido = _pedido(body.id, conhecido)
         lead_id = body.lead_id or (dm.lead_id if dm else None)
     dados = pagos.ja_pagos(db, membro.user_id, [pedido]).get(pedido.id)
     if dados is None:
@@ -527,7 +532,7 @@ def _origem(db: Session, membro: Member, body: Salvar):
     if dm is not None:
         dados = {**dados, "name": dados.get("name") or dm.name,
                  "title": dados.get("title") or dm.title_found}
-    return dados, pedido.id, dm, lead_id
+    return dados, pedido, dm, lead_id
 
 
 def _empresa(db: Session, membro: Member, dados: dict, lead_id: Optional[int]) -> Optional[int]:
@@ -582,13 +587,13 @@ def _mesma_pessoa(db: Session, membro: Member, novo: DadosDoContato) -> Optional
 def salvar(request: Request, body: Salvar, db: Session = Depends(get_db),
            membro: Member = Depends(exigir("contacts.create"))):
     travar_organizacao(db, membro)
-    dados, identidade, dm, lead_id = _origem(db, membro, body)
+    dados, pedido, dm, lead_id = _origem(db, membro, body)
     novo = DadosDoContato(
         name=(dados.get("name") or "").strip()[:200] or "Sem nome",
         job_title=(dados.get("title") or "").strip()[:120] or None,
         email=_aceito(validar_email, [e["email"] for e in dados.get("emails") or []]),
         phone=_aceito(validar_telefone, [p["e164"] for p in dados.get("phones") or []]),
-        source="Lusha" if identidade else "Receita Federal",
+        source="Lusha" if pedido else "Receita Federal",
         legal_basis=base_padrao(db, membro.org_id))
 
     contato = _mesma_pessoa(db, membro, novo)
@@ -614,9 +619,9 @@ def salvar(request: Request, body: Salvar, db: Session = Depends(get_db),
             if valor and not getattr(contato, campo):
                 setattr(contato, campo, valor)
     db.flush()
-    if identidade:
-        pagos.anotar_no_extrato(db, membro, identidade, contato.id, lead_id)
-    if dm is not None and identidade:
+    if pedido:
+        pagos.anotar_no_extrato(db, membro, pedido, dados, contato.id, lead_id)
+    if dm is not None and pedido:
         # A pessoa escolheu dividir com a equipe: a ficha passa a mostrar para todos.
         dm.revealed = True
         dm.phone = novo.phone or dm.phone

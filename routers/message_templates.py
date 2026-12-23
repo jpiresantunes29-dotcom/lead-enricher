@@ -162,7 +162,8 @@ def listar(
     nomes = nomes_da_equipe(db, membro.org_id)
     return {"templates": [_saida(m, membro, nomes) for m in lista], "total": len(lista),
             "limit": modelos.LIMITE_DE_MODELOS, "variables": list(modelos.VARIAVEIS),
-            "blocked": modelos.bloqueado(db, contato)}
+            "blocked": bool(modelos.impedimento(db, contato, channel)) if channel
+            else modelos.bloqueado(db, contato)}
 
 
 @router.post("", status_code=201)
@@ -239,8 +240,8 @@ def preencher(template_id: int, body: Alvo, db: Session = Depends(get_db),
     modelo = _modelo(db, membro, template_id)
     contato, negocio = _alvo(db, membro, body.contact_id, body.deal_id)
     # Quem pediu para sair não recebe texto pronto.
-    if modelos.bloqueado(db, contato):
-        return {"blocked": True, "message": modelos.AVISO_BLOQUEADO,
+    if motivo := modelos.impedimento(db, contato, modelo.channel):
+        return {"blocked": True, "message": motivo,
                 "channel": modelo.channel, "subject": None, "body": "", "missing": []}
     valores = modelos.valores_de(membro, contato, negocio)
     assunto, vazias_assunto = modelos.preencher(modelo.subject or "", valores)

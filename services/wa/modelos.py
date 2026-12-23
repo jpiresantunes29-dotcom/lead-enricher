@@ -273,7 +273,10 @@ def preencher(componentes: list, cabecalho: list, corpo: list, links: list) -> t
 
 
 # ── Conversa com a Meta ──────────────────────────────────────────────────────
+NEM_SAIU = "Não foi possível falar com a Meta agora. Tente de novo."
 SEM_RESPOSTA = "Não foi possível falar com a Meta agora. Atualize a lista antes de tentar de novo."
+ENVIO_SEM_RESPOSTA = ("A Meta não confirmou se recebeu o modelo. Espere 2 minutos e atualize a "
+                      "lista para ver como ficou.")
 
 
 def _chamar(cred: Credenciais, metodo: str, caminho: str, **opcoes) -> tuple:
@@ -285,7 +288,7 @@ def _chamar(cred: Credenciais, metodo: str, caminho: str, **opcoes) -> tuple:
             timeout=client.TIMEOUT, **opcoes)
     except requests.RequestException as e:
         logger.warning("Falha de rede ao cuidar de modelos na Meta: %s", type(e).__name__)
-        return False, SEM_RESPOSTA
+        return False, NEM_SAIU if client._nem_saiu(e) else SEM_RESPOSTA
     try:
         dados = resp.json()
     except ValueError:
@@ -356,6 +359,27 @@ def _situacao(bruta) -> str:
     return (str(bruta or "").strip().lower() or EM_ANALISE)[:20]
 
 
+#: O aviso traz o nome do acontecimento. Estes não são situações do modelo.
+_ACONTECIMENTOS = {"reinstated": APROVADO, "flagged": None, "locked": None, "unlocked": None,
+                   "disabled": "disabled", "paused": PAUSADO}
+_SITUACOES = {EM_ANALISE, APROVADO, RECUSADO, PAUSADO, EXCLUIDO, "disabled", "in_appeal",
+              "pending_deletion", "limit_exceeded", "archived"}
+
+
+def _situacao_do_aviso(evento) -> Optional[str]:
+    """A situação nova, ou None quando o aviso não muda a que o modelo já tem."""
+    nome = str(evento or "").strip().lower()
+    return _ACONTECIMENTOS.get(nome, nome if nome in _SITUACOES else None)
+
+
+def _mesmo_texto(a, b) -> bool:
+    def textos(componentes):
+        return sorted((str(c.get("type")).upper(), (c.get("text") or "").strip(),
+                       tuple((b.get("text") or "").strip() for b in c.get("buttons") or []))
+                      for c in componentes or [])
+    return textos(a) == textos(b)
+
+
 def _envio_parado(modelo: WaTemplate) -> bool:
     desde = modelo.synced_at
     if desde is None:
@@ -389,6 +413,12 @@ def sincronizar(db: Session, org_id: str, user_id: str, remotos: list, completa:
         elif modelo.status == ENVIANDO and not _envio_parado(modelo):
             vistos.add(modelo)
             continue
+        elif (modelo.status == ENVIANDO and modelo.meta_id == meta_id
+              and not _mesmo_texto(modelo.components, remoto.get("components"))):
+            # A correção não chegou lá: volta a rascunho sem perder o texto daqui.
+            modelo.status, modelo.synced_at = RASCUNHO, agora
+            vistos.add(modelo)
+            continue
         modelo.meta_id = meta_id
         modelo.category = str(remoto.get("category") or "MARKETING")[:20]
         modelo.components = remoto.get("components") or []
@@ -419,7 +449,10 @@ def situacao_recebida(db: Session, valor: dict, dono: Optional[str]) -> None:
     if dono:
         # Quem assinou o aviso só pode mudar os próprios modelos.
         consulta = consulta.filter(WaTemplate.user_id == dono)
+    situacao = _situacao_do_aviso(valor.get("event"))
+    if situacao is None:
+        return
     for modelo in consulta:
-        modelo.status = _situacao(valor.get("event"))
+        modelo.status = situacao
         modelo.rejected_reason = _motivo(valor.get("reason")) if modelo.status == RECUSADO else None
         modelo.synced_at = utcnow()

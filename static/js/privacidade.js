@@ -118,6 +118,8 @@ function openConsentForm(canal){
       const e=form.elements;
       const novo=await funnelApi(`/api/privacy/contacts/${id}/consents`,'PUT',{consents:[{channel:canal,status:e.status.value||null,source:e.source.value.trim()||null,note:e.note.value.trim()||null}]});
       if(_privPessoa.id!==id||!el.isConnected)return;
+      // A ficha mostra ou esconde os botões de contato conforme a permissão.
+      if(typeof _contact!=='undefined'&&_contact?.id===id){await loadContact(id,true);dealNotice('Permissão salva.');return;}
       _privPessoa.dados=novo;
       el.innerHTML=_privPermissoes(novo);
       _privAviso(el,'Permissão salva.');

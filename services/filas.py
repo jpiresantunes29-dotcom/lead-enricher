@@ -54,16 +54,28 @@ class FilaExcluida(Exception):
     """A fila foi apagada enquanto a conversa ia para ela."""
 
 
+def segurar_pessoa(db: Session, user_id: str, org_id: str, esperar: bool = True) -> bool:
+    """
+    Impede que a pessoa seja desativada enquanto recebe a conversa. Quem já travou
+    a conversa não pode esperar: a desativação trava a pessoa primeiro.
+    """
+    return db.query(Member.user_id).filter(
+        Member.user_id == user_id, Member.org_id == org_id, Member.active.is_(True),
+    ).with_for_update(read=True, skip_locked=not esperar).first() is not None
+
+
 def _proxima_pessoa(db: Session, fila: ServiceQueue, exceto: Optional[str]) -> Optional[str]:
     ids = [m.user_id for m in pessoas_ativas(db, fila.id)]
     ids = [i for i in ids if i != exceto] or ids
     if not ids:
         return None
     ultima = fila.last_user_id or ""
-    escolhida = next((i for i in ids if i > ultima), ids[0])
-    fila.last_user_id = escolhida
-    db.flush()
-    return escolhida
+    for i in [i for i in ids if i > ultima] + [i for i in ids if i <= ultima]:
+        if segurar_pessoa(db, i, fila.org_id, esperar=False):
+            fila.last_user_id = i
+            db.flush()
+            return i
+    return None
 
 
 def colocar_na_fila(db: Session, conversa: Conversation, fila: ServiceQueue,

@@ -15,6 +15,7 @@ from models.database import (
     Activity, Conversation, Deal, DealEvent, DealFile, EmailMessage, Member, Quote,
 )
 from services.conversas_da_equipe import visiveis as conversas_visiveis
+from services.permissoes import nomes_escondidos
 
 TIPOS = ("note", "activity", "change", "quote", "email", "whatsapp", "file")
 SEM_RESPONSAVEL = "Fora da equipe"
@@ -78,16 +79,19 @@ def _orcamentos(db: Session, negocio: Deal, ate: int) -> List[dict]:
             .order_by(Quote.created_at.desc(), Quote.id.desc()).limit(ate)]
 
 
-def _emails(db: Session, negocio: Deal, nomes: dict, ate: int) -> List[dict]:
+def _emails(db: Session, membro: Member, negocio: Deal, nomes: dict, ate: int) -> List[dict]:
     campos = (EmailMessage.id, EmailMessage.sent_at, EmailMessage.user_id, EmailMessage.direction,
               EmailMessage.subject, EmailMessage.from_address, EmailMessage.to_address,
-              EmailMessage.status)
+              EmailMessage.status, EmailMessage.contact_id)
+    mensagens = (db.query(*campos)
+                 .filter(EmailMessage.deal_id == negocio.id, EmailMessage.org_id == negocio.org_id)
+                 .order_by(EmailMessage.sent_at.desc(), EmailMessage.id.desc()).limit(ate).all())
+    fora = nomes_escondidos(db, membro, mensagens)
     return [{"type": "email", "ref": m.id, "at": _utc(m.sent_at), "author": nomes.get(m.user_id),
-             "direction": m.direction, "subject": m.subject, "from": m.from_address,
-             "to": m.to_address, "status": m.status}
-            for m in db.query(*campos)
-            .filter(EmailMessage.deal_id == negocio.id, EmailMessage.org_id == negocio.org_id)
-            .order_by(EmailMessage.sent_at.desc(), EmailMessage.id.desc()).limit(ate)]
+             "direction": m.direction, "subject": m.subject, "status": m.status,
+             "from": m.from_address if m.direction == "out" else fora.get(m.contact_id, m.from_address),
+             "to": m.to_address if m.direction == "in" else fora.get(m.contact_id, m.to_address)}
+            for m in mensagens]
 
 
 def _conversas(db: Session, membro: Member, negocio: Deal, nomes: dict) -> List[dict]:
@@ -121,7 +125,7 @@ def linha_do_tempo(db: Session, membro: Member, negocio: Deal, nomes: dict,
         if fonte in ("note", "activity"):
             itens += _atividades(db, negocio, nomes, fonte, ate)
         elif fonte == "email":
-            itens += _emails(db, negocio, nomes, ate)
+            itens += _emails(db, membro, negocio, nomes, ate)
         elif fonte == "whatsapp":
             itens += _conversas(db, membro, negocio, nomes)
         else:

@@ -1,4 +1,5 @@
 """Caixa de e-mail: conexão, envio, respostas, quem vê e descadastro. Nada sai para a internet."""
+import hashlib
 import re
 import smtplib
 import socket
@@ -17,10 +18,11 @@ from main import app
 from middleware.auth import get_current_user
 from models.database import (
     Activity, Base, Contact, ContactConsent, Deal, EmailAccount, EmailMessage, Lead, Member,
-    Notification, Role, get_db, utcnow,
+    Notification, OptOut, Role, get_db, utcnow,
 )
 from routers import email_box as rotas
 from services import email_box as caixa
+from services.consentimentos import telefone_recusado
 from services.people import optout
 
 ANA, BIA, CAIO = "ana-111", "bia-222", "caio-333"
@@ -727,3 +729,66 @@ def test_mensagem_que_o_banco_recusa_nao_segura_as_outras(como, db, servidor, mo
         servidor.chega({"From": "maria@cliente.com.br", "Message-ID": f"<{marca}@x>"}, marca)
     _sincronizar(c, db, conta)
     assert [t for (t,) in db.query(EmailMessage.body)] == ["b"]
+
+
+# ── A recusa não se perde ────────────────────────────────────────────────────
+FONE = "+5541988887777"
+
+
+@pytest.mark.parametrize("recusa", ["ficha", "canal"])
+@pytest.mark.parametrize("lote", [False, True])
+def test_excluir_a_pessoa_nao_apaga_a_recusa(como, db, servidor, recusa, lote):
+    c = como(ANA)
+    conta = _conectar(c)["id"]
+    pessoa = _pessoa(db, phone_e164=FONE)
+    r = c.post(f"/api/contacts/{pessoa}/opt-out") if recusa == "ficha" else c.put(
+        f"/api/privacy/contacts/{pessoa}/consents", json={"consents": [
+            {"channel": "email", "status": "out"}, {"channel": "whatsapp", "status": "out"}]})
+    assert r.status_code == 200
+    r = c.post("/api/contacts/bulk", json={"ids": [pessoa], "action": "delete"}) if lote \
+        else c.delete(f"/api/contacts/{pessoa}")
+    assert r.status_code in (200, 204) and db.query(Contact).filter_by(id=pessoa).count() == 0
+    assert telefone_recusado(db, db.get(Member, ANA).org_id, FONE, True)
+    assert _enviar(c, conta, to="maria@cliente.com.br").status_code == 422 and not servidor.enviados
+
+
+def test_excluir_quem_nao_recusou_nao_bloqueia_ninguem(como, db, servidor):
+    c = como(ANA)
+    conta = _conectar(c)["id"]
+    c.delete(f"/api/contacts/{_pessoa(db, phone_e164=FONE)}")
+    assert not telefone_recusado(db, db.get(Member, ANA).org_id, FONE, True)
+    assert _enviar(c, conta, to="maria@cliente.com.br").status_code == 201
+
+
+@pytest.mark.parametrize("digitado", ["(41) 98888-7777", "+55 41 98888-7777"])
+def test_telefone_da_remocao_vale_com_e_sem_55(como, db, digitado):
+    token = optout.create_request(db, "phone", digitado, "x@y.com")
+    optout.confirm_request(db, token)
+    db.commit()
+    assert optout.is_blocked(db, "phone", FONE) and optout.is_blocked(db, "phone", digitado)
+    assert optout.blocked_hashes(db, [("phone", FONE)]) == {optout.hash_value("phone", FONE)}
+
+
+def test_remocao_antiga_gravada_sem_55_continua_valendo(db):
+    db.add(OptOut(kind="phone", confirmed_at=utcnow(),
+                  value_hash=hashlib.sha256(b"phone:+41988887777").hexdigest()))
+    db.commit()
+    assert optout.is_blocked(db, "phone", FONE)
+    assert optout.blocked_hashes(db, [("phone", FONE)]) == {optout.hash_value("phone", FONE)}
+
+
+def test_modelo_respeita_a_recusa_do_canal(como, db):
+    c = como(ANA)
+    c.get("/api/email-box/accounts")
+    pessoa = _pessoa(db, phone_e164=FONE)
+    c.put(f"/api/privacy/contacts/{pessoa}/consents",
+          json={"consents": [{"channel": "whatsapp", "status": "out"}]})
+    assert c.get(f"/api/contacts/{pessoa}").json()["refused"] == ["whatsapp"]
+    for canal, bloqueia in (("whatsapp", True), ("email", False)):
+        modelo = c.post("/api/message-templates", json={
+            "channel": canal, "name": canal, "body": "Oi {{nome}}", "subject": "s"} if canal == "email"
+            else {"channel": canal, "name": canal, "body": "Oi {{nome}}"}).json()["id"]
+        r = c.post(f"/api/message-templates/{modelo}/render", json={"contact_id": pessoa}).json()
+        assert r["blocked"] is bloqueia
+        lista = c.get(f"/api/message-templates?channel={canal}&contact_id={pessoa}").json()
+        assert lista["blocked"] is bloqueia

@@ -6,7 +6,7 @@ comum de pessoas: a linha de `Person` criada aqui não leva nome nem empresa. A
 equipe passa a ver quando a pessoa salva o contato no CRM.
 """
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Iterable, List, Optional
 
 from sqlalchemy import String, cast, or_
@@ -170,6 +170,19 @@ def sem_bloqueados(db: Session, itens: Dict[str, dict]) -> Dict[str, dict]:
             or livre("linkedin", s)}
 
 
+def que_falta(pedido: Pedido, pago: Optional[dict]) -> Pedido:
+    """
+    O pedido só com o que ainda não foi pago. Comprado em parte pela busca, o
+    resto sai pelo código do Lusha, que cobra um campo de cada vez.
+    """
+    if not pago:
+        return pedido
+    codigo = pago.get("lusha_id")
+    tem = _campos(pago) if codigo or not pedido.id.startswith(("li:", "nm:")) else set(CAMPOS)
+    return replace(pedido, id=codigo or pedido.id,
+                   costs={c: v for c, v in pedido.costs.items() if c not in tem})
+
+
 def ja_pagos(db: Session, user_id: str, pedidos: List[Pedido]) -> Dict[str, dict]:
     return sem_bloqueados(db, guardados(db, user_id, pedidos))
 
@@ -179,9 +192,19 @@ def _chave(user_id: str, identidade: str, campo: str) -> str:
     return f"reveal:{_marca(user_id, identidade)}:{campo}"
 
 
-def no_crm(db: Session, membro: Member, identidades: Iterable[str]) -> Dict[str, int]:
-    """Quais contatos pagos esta pessoa já salvou: {identidade: contato do CRM}."""
-    chaves = {_chave(membro.user_id, i, c): i for i in identidades for c in CAMPOS}
+def _identidades(pedido: Pedido, dados: Optional[dict]) -> set:
+    """A compra pode ter sido feita pelo código do Lusha ou pelo LinkedIn."""
+    nomes = {pedido.id, (dados or {}).get("lusha_id")}
+    if slug := _slug(pedido.linkedin_url):
+        nomes.add(dedupe_key(slug, None, None))
+    return nomes - {None}
+
+
+def no_crm(db: Session, membro: Member, pedidos: Iterable[Pedido],
+           pagos: Dict[str, dict]) -> Dict[str, int]:
+    """Quais contatos pagos esta pessoa já salvou: {pedido: contato do CRM}."""
+    chaves = {_chave(membro.user_id, i, c): p.id for p in pedidos
+              for i in _identidades(p, pagos.get(p.id)) for c in CAMPOS}
     if not chaves:
         return {}
     return {chaves[k]: contato for k, contato in db.query(CreditEntry.key, CreditEntry.contact_id)
@@ -189,11 +212,12 @@ def no_crm(db: Session, membro: Member, identidades: Iterable[str]) -> Dict[str,
                     CreditEntry.contact_id.isnot(None))}
 
 
-def anotar_no_extrato(db: Session, membro: Member, identidade: str, contact_id: int,
+def anotar_no_extrato(db: Session, membro: Member, pedido: Pedido, dados: dict, contact_id: int,
                       lead_id: Optional[int]) -> None:
     db.query(CreditEntry).filter(
         CreditEntry.org_id == membro.org_id,
-        CreditEntry.key.in_([_chave(membro.user_id, identidade, c) for c in CAMPOS]),
+        CreditEntry.key.in_([_chave(membro.user_id, i, c)
+                             for i in _identidades(pedido, dados) for c in CAMPOS]),
     ).update({CreditEntry.contact_id: contact_id, CreditEntry.lead_id: lead_id},
              synchronize_session=False)
 

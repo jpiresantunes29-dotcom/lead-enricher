@@ -23,9 +23,10 @@ from models.database import Lead, Member, Org, Profile, HIDDEN_LEAD_STATUSES
 from services._utils import normalize_domain
 from services.domain_finder import find_domain
 from services.importer import looks_like_domain
-from services.empresas import EMPRESA_DE_COLEGA, escondida, tem_acesso, visiveis
+from services.empresas import EMPRESA_DE_COLEGA, dono_de, escondida, tem_acesso, visiveis
 from services.equipe import nome_do_membro
 from services.orgs import membro_do_usuario
+from services.permissoes import pode_mexer
 from services.enricher import enrich_company, ENRICHMENT_VERSION
 from services.tier_classifier import apply_tier
 from services.people.waterfall import ingest_enrichment
@@ -176,7 +177,8 @@ def prepare_enrichment(db: Session, profile: Profile, raw_domain: str,
             error="acesso_desativado",
         ))
     # A ficha nova precisa de uma organização onde nascer.
-    org_id = membro_do_usuario(db, profile.id).org_id
+    membro = membro_do_usuario(db, profile.id)
+    org_id = membro.org_id
 
     cached = find_cached_lead(db, domain, profile.id)
     if cached:
@@ -207,6 +209,13 @@ def prepare_enrichment(db: Session, profile: Profile, raw_domain: str,
             ))
         else:
             db.commit()
+    # O que a própria pessoa começou e não terminou continua, qualquer que seja o papel.
+    comecou = lead.user_id == profile.id and lead.status == "pending"
+    if not comecou and not pode_mexer(db, membro, "companies.edit", dono_de(lead)):
+        return PreparedEnrichment(outcome=EnrichOutcome(
+            result=RESULT_CACHED, lead=lead,
+            message="Esta empresa já está na equipe. Abrimos a ficha sem atualizar os dados.",
+        ))
     return PreparedEnrichment(domain=domain, lead=lead)
 
 

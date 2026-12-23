@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException
 from sqlalchemy import and_, case, event, false, func, or_, select, true
 from sqlalchemy.orm import Session, aliased, object_session
 
-from models.database import Lead, Member, Role, Team, TeamMember
+from models.database import Contact, Lead, Member, Role, Team, TeamMember
 from services.empresas import _organizacao as organizacao_de, dono, dono_de, visiveis
 
 logger = logging.getLogger(__name__)
@@ -299,6 +299,19 @@ def empresas_do_papel(user_id: str):
     pessoa = PessoaDePrevia(user_id, organizacao_de(user_id))
     return or_(func.coalesce(ver, "all") == "all", dono() == user_id,
                and_(ver == "team", dono().in_(_colegas_de_grupo(pessoa))))
+
+
+def nomes_escondidos(db: Session, membro, mensagens) -> dict:
+    """
+    {id: nome} das pessoas que o papel esconde nos e-mails dos colegas. Quem vê o
+    negócio vê a mensagem, mas no lugar do endereço da pessoa aparece o nome.
+    """
+    donos = alcance(db, membro, "contacts", "view")
+    ids = {m.contact_id for m in mensagens if m.contact_id and m.user_id != membro.user_id}
+    if donos is None or not ids:
+        return {}
+    return {c.id: c.name for c in db.query(Contact.id, Contact.name, Contact.owner_id).filter(
+        Contact.id.in_(ids), Contact.org_id == membro.org_id) if c.owner_id not in donos}
 
 
 def pode_mudar_etapa(db: Session, membro, empresa: Optional[Lead]) -> bool:

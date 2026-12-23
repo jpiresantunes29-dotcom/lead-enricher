@@ -42,14 +42,14 @@ function _qdDesenhar(){
   const nome=(p||s).name,cargo=p?dados.cargo:s.title;
   const pessoal=p&&p.phone&&!p.phone_geral;
   const li=p?_linkedinHref(p.linkedin_url):'';
-  const custo=c&&!c.contact&&c.fields.length&&(c.connected||!c.lookup)?c.credits:null;
+  const custo=c&&c.fields.length&&(c.connected||!c.lookup)?c.credits:null;
   const semSaldo=custo!==null&&c.limit!=null&&c.used_month+custo>c.limit;
   const acoes=[
     pessoal?`<a class="mc-act call" href="${esc(_telHref(p.phone))}">${IC_PHONE} ${esc(p.phone)}</a>`:'',
     zap&&!noTopo?`<a class="mc-act wa" href="${esc(zap)}" target="_blank" rel="noopener" onclick="qdPerguntar()">${IC_CHAT} WhatsApp</a>`:'',
     p?.email?`<a class="mc-act" href="mailto:${esc(p.email)}">${IC_MAIL} ${esc(p.email)}</a>`:'',
     li?`<a class="mc-act" href="${esc(li)}" target="_blank" rel="noopener">${IC_LI_SM} LinkedIn</a>`:'',
-    custo!==null&&c.connected&&!semSaldo?`<button type="button" class="set-btn ${c.lookup?'ghost':'primary'}" onclick="qdRevelar(this)">${c.lookup?`Procurar na Lusha · cerca de ${credQtd(custo)}`:`Ver telefone e e-mail · ${credQtd(custo)} Lusha`}</button>`:'',
+    custo!==null&&c.connected&&!semSaldo?`<button type="button" class="set-btn ${c.lookup?'ghost':'primary'}" onclick="qdRevelar(this)">${c.lookup?`Procurar na Lusha · cerca de ${credQtd(custo)}`:`Ver ${c.fields.length>1?'telefone e e-mail':c.fields[0]==='phones'?'telefone':'e-mail'} · ${credQtd(custo)} Lusha`}</button>`:'',
     custo!==null&&!c.connected?`<button type="button" class="set-btn ghost" onclick="acctIr('integracoes')">Conecte seu Lusha</button>`:'',
     c?.contact&&!c.saved?'<button type="button" class="set-btn ghost" onclick="qdSalvar(this)">Salvar no CRM</button>':'',
     s?`<button type="button" class="set-btn ghost" onclick="qdAdicionar()">Salvar com telefone</button>`:'',

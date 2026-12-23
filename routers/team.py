@@ -259,6 +259,10 @@ def desativar(user_id: IdDaPessoa, body: Deactivate, db: Session = Depends(get_d
     pessoa = _pessoa(db, membro, user_id)
     if pessoa.user_id == membro.user_id:
         raise HTTPException(status_code=409, detail="Você não pode desativar o próprio acesso.")
+    # Pessoa antes das conversas, na mesma ordem de quem recebe mensagem: sem isso um
+    # espera o outro. E a fila que a escolheu agora termina antes da devolução.
+    db.query(Member.user_id).filter(Member.user_id == pessoa.user_id).with_for_update(
+        key_share=True).one()
     feito = (_transferir(db, membro, pessoa, body.transfer_to, body.include_closed)
              if body.transfer_to else None)
     devolver_tarefas(db, pessoa)

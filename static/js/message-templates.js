@@ -228,7 +228,11 @@ function messageTemplatePicker({canal,contactId,dealId,aoEscolher}={}){
     try{
       const r=await mtApi(`/${id}/render`,'POST',{contact_id:contactId||null,deal_id:dealId||null});
       if(n!==carga||!dlg.isConnected)return;
-      if(r.blocked){aviso.hidden=false;area.innerHTML='';return;}
+      if(r.blocked){
+        area.innerHTML=`<p role="status">${esc(r.message)}</p><div class="deal-actions"><button type="button" class="btn-outline" data-voltar>Escolher outro</button></div>`;
+        area.querySelector('[data-voltar]').onclick=listar;
+        return;
+      }
       const vazios=r.missing.map(v=>MT_VAR[v]||v).join(', ');
       area.innerHTML=`${r.subject===null?'':`<p class="mt-assunto">${esc(r.subject)}</p>`}<p class="mt-texto">${esc(r.body)}</p>
         ${vazios?`<p class="mt-vazios" role="status">Ficou em branco: ${esc(vazios)}. Confira antes de enviar.</p>`:''}

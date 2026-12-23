@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from models.database import (RELATIONSHIP_DO_NOT_CONTACT, Contact, Deal, Member)
+from services.consentimentos import email_recusado, pode_contatar, telefone_recusado
 from services.contatos import esta_bloqueado
 from services.equipe import nome_do_membro
 
@@ -62,6 +63,24 @@ def bloqueado(db: Session, contato: Optional[Contact]) -> bool:
     if contato.lead and contato.lead.relationship == RELATIONSHIP_DO_NOT_CONTACT:
         return True
     return esta_bloqueado(db, contato.email, contato.phone_e164)
+
+
+def impedimento(db: Session, contato: Optional[Contact], canal: str) -> Optional[str]:
+    """Por que esta pessoa não pode receber mensagem por este canal, ou None."""
+    if contato is None:
+        return None
+    if bloqueado(db, contato):
+        return AVISO_BLOQUEADO
+    pode, motivo = pode_contatar(db, contato, canal)
+    if not pode:
+        return motivo
+    # A recusa pode estar em outro cadastro com o mesmo e-mail ou telefone.
+    if canal == "email":
+        recusou = contato.email and email_recusado(db, contato.org_id, contato.email)
+    else:
+        recusou = contato.phone_e164 and telefone_recusado(
+            db, contato.org_id, contato.phone_e164, respondendo=False)
+    return AVISO_BLOQUEADO if recusou else None
 
 
 def valores_de(membro: Member, contato: Optional[Contact], negocio: Optional[Deal]) -> dict:

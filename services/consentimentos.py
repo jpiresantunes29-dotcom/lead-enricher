@@ -5,7 +5,7 @@ Privacidade (LGPD): configuração da organização e permissão por canal.
 Quem envia por qualquer canal pergunta aqui antes.
 """
 from datetime import UTC
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -93,6 +93,21 @@ def permissoes(db: Session, contact: Contact) -> Dict[str, Tuple[bool, str]]:
     exigidos = configuracao(db, contact.org_id)["require_consent"]
     return {canal: _decidir(db, contact, canal, registros.get(canal), exigidos)
             for canal in CANAIS}
+
+
+def guardar_recusas(db: Session, contatos: Iterable[Contact]) -> None:
+    """
+    Antes de excluir: a recusa mora no cadastro, mas vale para o e-mail e o
+    telefone, que continuam nas conversas e podem ser cadastrados de novo. Não commita.
+    """
+    contatos = list(contatos)
+    recusados = {(c, canal) for c, canal in db.query(
+        ContactConsent.contact_id, ContactConsent.channel).filter(
+        ContactConsent.contact_id.in_([c.id for c in contatos]), ContactConsent.status == "out")}
+    for c in contatos:
+        for tipo, canal, valor in (("email", "email", c.email), ("phone", "whatsapp", c.phone_e164)):
+            if valor and (c.opted_out_at is not None or (c.id, canal) in recusados):
+                optout.sair_da_organizacao(db, c.org_id, valor, tipo)
 
 
 def telefone_recusado(db: Session, org_id: Optional[str], telefone: str, respondendo: bool) -> bool:
