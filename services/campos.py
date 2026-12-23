@@ -1,8 +1,8 @@
 """
-Campos que a organização acrescenta a negócios e pessoas.
+Campos que a organização acrescenta a negócios, pessoas e empresas.
 
-O valor fica em `Deal.custom` e `Contact.custom`, com o id do campo em texto
-como chave. Campo vazio não ocupa chave: ter a chave é o que conta como uso.
+O valor fica em `Deal.custom`, `Contact.custom` e `Lead.custom`, com o id do
+campo em texto como chave. Campo vazio não ocupa chave: ter a chave é o que conta como uso.
 
 Obrigatório vale quando o formulário completo cria o registro ou quando alguém
 tenta esvaziar um campo preenchido. Registro antigo sem o valor continua
@@ -14,19 +14,27 @@ import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Dict, Iterable, List, Optional, Union
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models.database import Contact, CustomField, Deal
-from services.contatos import nome_comparavel, validar_telefone
-from services.entrada import texto
+from models.database import Contact, CustomField, Deal, Lead
+from services.contatos import nome_comparavel, validar_email, validar_telefone
+from services.entrada import sem_nulo, texto
 
-MODELOS = {"deal": Deal, "contact": Contact}
+MODELOS = {"deal": Deal, "contact": Contact, "company": Lead}
 LIMITE_DE_CAMPOS = 50
 TAMANHO_DO_TEXTO = 500
+TAMANHO_DO_TEXTO_LONGO = 5000
+TAMANHO_DO_LINK = 1000
+LIMITE_DE_OPCOES = 100
+#: Tipos que têm lista de opções.
+COM_OPCOES = ("choice", "multi")
+#: Separa as opções marcadas na planilha; por isso não pode estar no nome de uma delas.
+SEPARADOR = ";"
 DINHEIRO_MAXIMO = 10 ** 13
 NUMERO_MAXIMO = 10 ** 12
 CASAS_DO_NUMERO = 4
@@ -34,7 +42,8 @@ CASAS_DO_NUMERO = 4
 #: Tipo do corpo das rotas. O conteúdo é conferido por `validar_campos`.
 Valores = Annotated[
     Dict[Annotated[str, Field(max_length=20)],
-         Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]],
+         Union[StrictBool, StrictInt, StrictFloat, StrictStr,
+               Annotated[List[StrictStr], Field(max_length=2 * LIMITE_DE_OPCOES)], None]],
     Field(max_length=2 * LIMITE_DE_CAMPOS)]
 
 
@@ -112,8 +121,59 @@ def _opcao(campo: CustomField, valor: Any) -> str:
     raise ValueError("escolha uma opção da lista")
 
 
+def _varias(campo: CustomField, valor: Any, antigo: Any = None) -> List[str]:
+    """Na ordem da lista e sem repetir. A opção retirada fica no registro que já a tinha."""
+    if not isinstance(valor, list):
+        raise ValueError("escolha as opções da lista")
+    guardadas = antigo if isinstance(antigo, list) else []
+    marcadas = {o if o in guardadas and o not in campo.options else _opcao(campo, o)
+                for o in valor}
+    return ([o for o in campo.options if o in marcadas]
+            + [o for o in guardadas if o in marcadas and o not in campo.options])
+
+
+def _email(campo: CustomField, valor: Any) -> str:
+    if not isinstance(valor, str) or len(valor) > 254:
+        raise ValueError("e-mail inválido")
+    return validar_email(valor)
+
+
+def _link(campo: CustomField, valor: Any) -> str:
+    """Só http e https: o endereço vira um link clicável na ficha."""
+    if not isinstance(valor, str) or len(valor) > TAMANHO_DO_LINK:
+        raise ValueError(f"use um endereço de até {TAMANHO_DO_LINK} caracteres")
+    endereco = valor.strip()
+    # Barra invertida e espaço no meio fazem o navegador ler um endereço diferente.
+    if re.search(r"[\s\\\x00-\x1f\x7f]", endereco):
+        raise ValueError("link inválido")
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.\-]*:", endereco) or re.match(
+            r"[\w.\-]+:[0-9]{1,5}(/|$)", endereco):
+        endereco = "https://" + endereco
+    try:
+        partes = urlsplit(endereco)
+        host, _ = partes.hostname or "", partes.port
+    except ValueError:
+        raise ValueError("link inválido")
+    if partes.scheme.lower() not in ("http", "https"):
+        raise ValueError("use um link que comece com http:// ou https://")
+    if "." not in host.strip(".") or partes.username is not None:
+        raise ValueError("link inválido")
+    return endereco
+
+
+def _texto_longo(campo: CustomField, valor: Any) -> str:
+    if not isinstance(valor, str):
+        raise ValueError("informe um texto")
+    valor = sem_nulo(valor).replace("\r\n", "\n").replace("\r", "\n").strip()
+    valor = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", "", valor)
+    if len(valor) > TAMANHO_DO_TEXTO_LONGO:
+        raise ValueError(f"use até {TAMANHO_DO_TEXTO_LONGO} caracteres")
+    return valor
+
+
 NORMALIZAR = {"text": _texto, "number": _numero, "money": _dinheiro, "date": _data,
-              "time": _hora, "phone": _telefone, "boolean": _booleano, "choice": _opcao}
+              "time": _hora, "phone": _telefone, "boolean": _booleano, "choice": _opcao,
+              "multi": _varias, "email": _email, "link": _link, "longtext": _texto_longo}
 
 
 # ── Consulta ─────────────────────────────────────────────────────────────────
@@ -165,7 +225,8 @@ def nomes_alterados(db: Session, org_id: str, entidade: str, antes: Optional[dic
 
 # ── Validação ────────────────────────────────────────────────────────────────
 def _vazio(valor: Any) -> bool:
-    return valor is None or (isinstance(valor, str) and not valor.strip())
+    return (valor is None or (isinstance(valor, str) and not valor.strip())
+            or (isinstance(valor, list) and not valor))
 
 
 def _igual(a: Any, b: Any) -> bool:
@@ -195,7 +256,8 @@ def validar_valores(campos: List[CustomField], valores: dict, atuais: Optional[d
                 resultado.pop(chave)
         else:
             try:
-                resultado[chave] = NORMALIZAR[campo.kind](campo, valor)
+                resultado[chave] = (_varias(campo, valor, antigo) if campo.kind == "multi"
+                                    else NORMALIZAR[campo.kind](campo, valor))
             except ValueError as erro:
                 erros.append((chave, f"{campo.label}: {erro}"))
     if atuais is None and exigir:
@@ -266,6 +328,8 @@ def valor_do_texto(campo: CustomField, txt: str) -> Any:
     if campo.kind == "boolean":
         chave = nome_comparavel(txt)
         return True if chave in _SIM else False if chave in _NAO else txt
+    if campo.kind == "multi":
+        return [parte.strip() for parte in txt.split(SEPARADOR) if parte.strip()]
     return txt
 
 
@@ -302,6 +366,8 @@ def texto_do_valor(campo: CustomField, valor: Any) -> str:
         return f"{valor // 100},{valor % 100:02d}"
     if campo.kind == "number":
         return f"{Decimal(str(valor)):f}".replace(".", ",")
+    if campo.kind == "multi":
+        return f"{SEPARADOR} ".join(valor)
     if campo.kind == "date":
         return "/".join(reversed(valor.split("-")))
     if campo.kind == "boolean":

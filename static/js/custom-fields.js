@@ -2,11 +2,13 @@
    Usa de app.js: esc; de deals.js: funnelApi, dealDialog, dealMoney, parseMoney, _campoInvalido
    e _dealErro; de contacts.js: contactPhone. catalog.js usa daqui a lista ordenável. */
 
-const CF_KIND={text:'Texto',number:'Número',money:'Valor em reais',date:'Data',time:'Hora',phone:'Telefone',boolean:'Sim ou não',choice:'Lista de opções'};
-const CF_ENTITY={deal:['Negócios','negócio','negócios'],contact:['Pessoas','pessoa','pessoas']};
+const CF_KIND={text:'Texto',longtext:'Texto longo',number:'Número',money:'Valor em reais',date:'Data',time:'Hora',phone:'Telefone',email:'E-mail',link:'Link',
+  boolean:'Sim ou não',choice:'Lista: escolher uma opção',multi:'Lista: marcar várias opções'};
+const _cfTemOpcoes=kind=>kind==='choice'||kind==='multi';
+const CF_ENTITY={deal:['Negócios','negócio','negócios'],contact:['Pessoas','pessoa','pessoas'],company:['Empresas','empresa','empresas']};
 
 const _cfNumero=(v,opcoes)=>Number(v).toLocaleString('pt-BR',{maximumFractionDigits:4,...opcoes});
-const _cfVazio=v=>v===undefined||v===null||v==='';
+const _cfVazio=v=>v===undefined||v===null||v===''||(Array.isArray(v)&&!v.length);
 /* O campo pode trazer o próprio valor (ficha) ou vir separado, por id. */
 const _cfValor=(c,valores)=>valores?valores[c.id]:c.value;
 
@@ -30,6 +32,9 @@ function _cfControle(c,valor){
     case 'date':return entrada('type="date" min="1900-01-01" max="2100-12-31"');
     case 'time':return entrada('type="time"');
     case 'phone':return entrada('type="tel" maxlength="40" placeholder="(11) 98888-7777"',contactPhone(v));
+    case 'email':return entrada('type="email" maxlength="254" placeholder="nome@empresa.com.br"');
+    case 'link':return entrada('type="text" inputmode="url" maxlength="1000" placeholder="https://"');
+    case 'longtext':return `<textarea ${nome} rows="4" maxlength="5000">${esc(v)}</textarea>`;
     case 'boolean':return `<select ${nome}>${opcao('','Não informado')}${opcao('true','Sim')}${opcao('false','Não')}</select>`;
     case 'choice':{
       // A opção retirada da lista continua no registro que já a tinha.
@@ -40,10 +45,19 @@ function _cfControle(c,valor){
   }
 }
 
+/* Um grupo de caixas não cabe dentro de <label>: o nome do campo vira a legenda. */
+function _cfCaixas(c,valor){
+  const marcadas=Array.isArray(valor)?valor:[],antigas=marcadas.filter(o=>!c.options.includes(o));
+  const caixa=(o,rotulo)=>`<label class="deal-check"><input type="checkbox" value="${esc(o)}"${marcadas.includes(o)?' checked':''}><span>${esc(rotulo)}</span></label>`;
+  return `<fieldset class="cf-varias" name="custom.${esc(c.id)}" tabindex="-1" data-cf-id="${esc(c.id)}" data-cf-kind="multi" data-cf-label="${esc(c.label)}">
+    <legend>${esc(c.label)}${c.required?' <small>(obrigatório)</small>':''}</legend>
+    <div>${c.options.map(o=>caixa(o,o)).join('')}${antigas.map(o=>caixa(o,`${o} (fora da lista)`)).join('')}</div></fieldset>`;
+}
+
 function customFieldsHtml(campos,valores=null){
   if(!campos?.length)return '';
   return `<fieldset class="cf-grupo"><legend>Campos personalizados</legend>${campos.map(c=>
-    `<label><span>${esc(c.label)}${c.required?' <small>(obrigatório)</small>':''}</span>${_cfControle(c,_cfValor(c,valores))}</label>`).join('')}</fieldset>`;
+    c.kind==='multi'?_cfCaixas(c,_cfValor(c,valores)):`<label><span>${esc(c.label)}${c.required?' <small>(obrigatório)</small>':''}</span>${_cfControle(c,_cfValor(c,valores))}</label>`).join('')}</fieldset>`;
 }
 
 /* Para registro novo: a janela abre na hora e os campos entram quando chegam. */
@@ -75,7 +89,13 @@ function readCustomFields(form){
   if(!controles.length)return undefined;
   const custom={};
   for(const c of controles){
-    const {cfId,cfKind,cfLabel}=c.dataset,txt=c.value.trim();
+    const {cfId,cfKind,cfLabel}=c.dataset;
+    if(cfKind==='multi'){
+      const marcadas=[...c.querySelectorAll('input:checked')].map(i=>i.value);
+      custom[cfId]=marcadas.length?marcadas:null;
+      continue;
+    }
+    const txt=c.value.trim();
     const recusa=msg=>_campoInvalido(c.name,`${cfLabel}: ${msg}`);
     if(c.validity.badInput)throw recusa(cfKind==='time'?'hora incompleta.':'data incompleta.');
     let v=txt||null;
@@ -95,7 +115,15 @@ function customFieldText(c,v){
   if(c.kind==='phone')return contactPhone(v);
   /* Data pura: passar por Date mudaria o dia conforme o fuso. */
   if(c.kind==='date')return String(v).split('-').reverse().join('/');
+  if(Array.isArray(v))return v.join(', ');
   return String(v);
+}
+
+function _cfValorHtml(c,v){
+  const txt=esc(customFieldText(c,v));
+  if(c.kind==='email')return `<a class="btn-link" href="mailto:${encodeURIComponent(v)}">${txt}</a>`;
+  if(c.kind==='link'&&/^https?:\/\//i.test(v))return `<a class="btn-link" href="${esc(v)}" target="_blank" rel="noopener noreferrer">${txt}</a>`;
+  return c.kind==='longtext'?`<span class="cf-longo">${txt}</span>`:txt;
 }
 
 /* Campo vazio não aparece, a não ser que seja obrigatório: aí a ficha cobra. */
@@ -103,7 +131,7 @@ function customFieldsView(campos,valores=null){
   const linhas=(campos||[]).map(c=>{
     const v=_cfValor(c,valores);
     if(_cfVazio(v)&&!c.required)return '';
-    return `<div><dt>${esc(c.label)}</dt><dd>${_cfVazio(v)?'<span class="deal-flag alerta">Falta preencher</span>':esc(customFieldText(c,v))}</dd></div>`;
+    return `<div><dt>${esc(c.label)}</dt><dd>${_cfVazio(v)?'<span class="deal-flag alerta">Falta preencher</span>':_cfValorHtml(c,v)}</dd></div>`;
   }).join('');
   return linhas?`<section class="cf-ficha"><h3>Campos personalizados</h3><dl class="contact-data">${linhas}</dl></section>`:'';
 }
@@ -189,7 +217,7 @@ async function loadCustomFieldsAdmin(silencioso=false){
 
 function _cfAdminHtml(){
   const [,um,varios]=CF_ENTITY[_cfTipo],cheio=_cfCampos.length>=_cfLimite;
-  const detalhe=c=>[CF_KIND[c.kind],c.kind==='choice'?`${c.options.length} ${c.options.length===1?'opção':'opções'}`:'',c.required?'obrigatório':'',cfUso(c.used_by,um,varios)].filter(Boolean).join(', ');
+  const detalhe=c=>[CF_KIND[c.kind],_cfTemOpcoes(c.kind)?`${c.options.length} ${c.options.length===1?'opção':'opções'}`:'',c.required?'obrigatório':'',cfUso(c.used_by,um,varios)].filter(Boolean).join(', ');
   const abas=Object.fromEntries(Object.entries(CF_ENTITY).map(([k,[t]])=>[k,t]));
   return `${cfTabs(abas,_cfTipo,'customFieldEntity')}
     <div class="deal-bar cf-topo"><button type="button" class="btn-primary" data-cf-foco="novo" onclick="customFieldForm()"${cheio?' disabled':''}>Novo campo</button>
@@ -236,7 +264,7 @@ function customFieldForm(id){
         <label>Tipo<select name="kind"${preso?' disabled aria-describedby="cf-preso"':''}>${Object.entries(CF_KIND).map(([k,t])=>
           `<option value="${k}"${c?.kind===k?' selected':''}>${t}</option>`).join('')}</select></label>
         ${preso?'<p id="cf-preso" class="deal-muted">O tipo não muda porque já há registros com este campo preenchido.</p>':''}
-        <label data-cf-opcoes${c?.kind==='choice'?'':' hidden'}>Opções, uma por linha<textarea name="options" rows="5">${esc((c?.options||[]).join('\n'))}</textarea>
+        <label data-cf-opcoes${_cfTemOpcoes(c?.kind)?'':' hidden'}>Opções, uma por linha<textarea name="options" rows="5">${esc((c?.options||[]).join('\n'))}</textarea>
           ${preso?'<small>Quem já tem uma opção retirada continua com ela.</small>':''}</label>
         <label class="deal-check"><input type="checkbox" name="required"${c?.required?' checked':''}>Obrigatório ao cadastrar</label>
       </div>
@@ -244,12 +272,13 @@ function customFieldForm(id){
     enviar:async form=>{
       const e=form.elements,label=e.label.value.trim(),kind=e.kind.value,options=_cfLinhas(e.options.value);
       if(!label)throw _campoInvalido('label','Dê um nome ao campo.');
-      if(kind==='choice'){
+      if(_cfTemOpcoes(kind)){
         if(!options.length)throw _campoInvalido('options','Escreva ao menos uma opção.');
         if(options.length>100)throw _campoInvalido('options','Use até 100 opções.');
         if(options.some(o=>o.length>80))throw _campoInvalido('options','Cada opção pode ter até 80 letras.');
+        if(kind==='multi'&&options.some(o=>o.includes(';')))throw _campoInvalido('options','Não use ponto e vírgula no nome de uma opção.');
       }
-      const corpo={label,kind,options:kind==='choice'?options:[],required:e.required.checked};
+      const corpo={label,kind,options:_cfTemOpcoes(kind)?options:[],required:e.required.checked};
       try{await _cfApi(c?'/'+c.id:'',c?'PATCH':'POST',c?corpo:{...corpo,entity});}
       catch(ex){if(ex.status===409&&!preso)ex.campo='label';throw ex;}
       await loadCustomFieldsAdmin(true);
@@ -262,7 +291,7 @@ function customFieldForm(id){
 /* Desenha o campo como ele vai aparecer no cadastro. */
 function previewCustomField(caixa){
   const e=caixa.closest('form').elements,kind=e.kind.value;
-  caixa.querySelector('[data-cf-opcoes]').hidden=kind!=='choice';
+  caixa.querySelector('[data-cf-opcoes]').hidden=!_cfTemOpcoes(kind);
   document.querySelector('#deal-dialog [data-cf-previa]').innerHTML=customFieldsHtml([{
     id:'previa',label:e.label.value.trim()||'Nome do campo',kind,options:_cfLinhas(e.options.value),required:e.required.checked}]);
 }

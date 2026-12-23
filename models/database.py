@@ -6,8 +6,9 @@ from dotenv import load_dotenv
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Text, ForeignKey, JSON,
     BigInteger, Boolean, CheckConstraint, Float, UniqueConstraint, Index, Date, Numeric, Table, false, text, true,
+    LargeBinary,
 )
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import declarative_base, deferred
 # Importado com outro nome porque `Lead.relationship` é uma coluna: dentro do
 # corpo da classe, o nome `relationship` passaria a ser a Column e as ligações
 # declaradas depois quebrariam com "'Column' object is not callable".
@@ -81,6 +82,9 @@ class Lead(Base):
     #: A empresa é da organização; `user_id` diz quem a cadastrou.
     org_id = Column(String(36), ForeignKey("orgs.id", name="fk_leads_org_id", ondelete="SET NULL"),
                     index=True)
+    owner_id = Column(String(36), index=True)
+    custom = Column(JSON, nullable=False, default=dict, server_default="{}")
+    tags = orm_relationship("Tag", secondary="lead_tags", order_by="Tag.name", passive_deletes=True)
     #: O que o CRM do usuário respondeu sobre a empresa, e quando foi consultado.
     crm_match = Column(JSON)
     crm_checked_at = Column(DateTime(timezone=True))
@@ -354,6 +358,7 @@ class Conversation(Base):
     after_hours_turns = Column(Integer, nullable=False, default=0)
     #: Colega que atende. Nulo: quem atende é o dono do número (`user_id`).
     assigned_to = Column(String(36), index=True)
+    queue_id = Column(Integer, ForeignKey("service_queues.id", ondelete="SET NULL"), index=True)
     snoozed_until = Column(DateTime(timezone=True))
     priority = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime(timezone=True), default=utcnow)
@@ -824,6 +829,10 @@ class ImportBatch(Base):
     row_count = Column(Integer, default=0)
     status = Column(String(20), default="draft")   # draft | committed
     draft_rows = Column(JSON)       # linhas lidas; limpo após o commit
+    org_id = Column(String(36), index=True)
+    entity = Column(String(10), nullable=False, default="company", server_default="company")
+    created_refs = Column(JSON)     # o que a importação criou, para desfazer
+    reverted_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), default=utcnow)
     committed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -946,6 +955,7 @@ class Org(Base):
     #: Último número de orçamento usado. Contador próprio para que excluir um
     #: rascunho não devolva o número dele a outro documento.
     last_quote_number = Column(Integer, nullable=False, default=0, server_default="0")
+    settings = Column(JSON, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -966,6 +976,8 @@ class Member(Base):
     active = Column(Boolean, nullable=False, default=True, server_default=true())
     #: Escolhas da pessoa, como quais avisos quer receber.
     preferences = Column(JSON, nullable=False, default=dict, server_default="{}")
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="SET NULL"), index=True)
+    credit_limit = Column(Integer)   # por mês; None = sem limite
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -1144,7 +1156,7 @@ class SavedFilter(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     __table_args__ = (
-        CheckConstraint("entity IN ('deal','contact')", name="ck_saved_filters_entity"),
+        CheckConstraint("entity IN ('deal','contact','company','search')", name="ck_saved_filters_entity"),
     )
 
 
@@ -1157,6 +1169,9 @@ class Invite(Base):
                     nullable=False, index=True)
     email = Column(String(254), nullable=False)
     role = Column(String(10), nullable=False, default="seller")
+    # Papel apagado leva o convite junto: sem ele, a pessoa entraria com mais acesso.
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), index=True)
+    team_id = Column(Integer, ForeignKey("teams.id", ondelete="SET NULL"), index=True)
     token_hash = Column(String(64), nullable=False, unique=True)
     invited_by = Column(String(36), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False)
@@ -1186,8 +1201,9 @@ class CustomField(Base):
 
     __table_args__ = (
         UniqueConstraint("org_id", "entity", "label", name="uq_custom_field_label"),
-        CheckConstraint("entity IN ('deal','contact')", name="ck_custom_fields_entity"),
-        CheckConstraint("kind IN ('text','number','money','date','time','phone','boolean','choice')",
+        CheckConstraint("entity IN ('deal','contact','company')", name="ck_custom_fields_entity"),
+        CheckConstraint("kind IN ('text','number','money','date','time','phone','boolean','choice',"
+                        "'multi','email','link','longtext')",
                         name="ck_custom_fields_kind"),
     )
 
@@ -1506,9 +1522,255 @@ conversation_tags = Table(
 )
 
 
+# ── Rodada 17: busca de clientes, créditos, e-mail, filas, papéis e arquivos ──
+
+def _org_fk():
+    return Column(String(36), ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False, index=True)
+
+
+def _criado():
+    return Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+lead_tags = Table(
+    "lead_tags", Base.metadata,
+    Column("lead_id", Integer, ForeignKey("leads.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", Integer, ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
+class CompanyList(Base):
+    """Lista de empresas montada na busca, antes de virarem empresas do CRM."""
+    __tablename__ = "company_lists"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    user_id = Column(String(36), nullable=False)
+    name = Column(String(80), nullable=False)
+    created_at = _criado()
+
+
+class CompanyListItem(Base):
+    __tablename__ = "company_list_items"
+
+    id = Column(Integer, primary_key=True)
+    list_id = Column(Integer, ForeignKey("company_lists.id", ondelete="CASCADE"), nullable=False)
+    cnpj = Column(String(14), nullable=False)
+    uf = Column(String(2), nullable=False)
+    data = Column(JSON, nullable=False, default=dict)
+    created_at = _criado()
+
+    __table_args__ = (UniqueConstraint("list_id", "cnpj", name="uq_company_list_cnpj"),)
+
+
+class CreditEntry(Base):
+    """Extrato de créditos. `key` impede cobrar duas vezes pela mesma revelação."""
+    __tablename__ = "credit_entries"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    user_id = Column(String(36), nullable=False)
+    provider = Column(String(20), nullable=False, default="lusha")
+    operation = Column(String(20), nullable=False)
+    credits = Column(Integer, nullable=False, default=0)
+    status = Column(String(10), nullable=False, default="done")   # pending | done | failed
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"))
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"))
+    description = Column(String(200))
+    key = Column(String(120), nullable=False)
+    created_at = _criado()
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "key", name="uq_credit_entry_key"),
+        CheckConstraint("status IN ('pending','done','failed')", name="ck_credit_entries_status"),
+        Index("ix_credit_entries_user_created", "user_id", "created_at"),
+    )
+
+
+class EmailAccount(Base):
+    """Caixa de e-mail que a pessoa conectou. Só o dono dela envia por aqui."""
+    __tablename__ = "email_accounts"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    user_id = Column(String(36), nullable=False, index=True)
+    address = Column(String(254), nullable=False)
+    sender_name = Column(String(120))
+    smtp_host = Column(String(255), nullable=False)
+    smtp_port = Column(Integer, nullable=False)
+    imap_host = Column(String(255))
+    imap_port = Column(Integer)
+    username = Column(String(254), nullable=False)
+    secret = Column(SegredoCriptografado, nullable=False)
+    signature = Column(Text)
+    active = Column(Boolean, nullable=False, default=True, server_default=true())
+    last_error = Column(String(300))
+    last_sync_at = Column(DateTime(timezone=True))
+    last_uid = Column(BigInteger)
+    created_at = _criado()
+
+    __table_args__ = (UniqueConstraint("user_id", "address", name="uq_email_account_address"),)
+
+
+class EmailMessage(Base):
+    __tablename__ = "email_messages"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    account_id = Column(Integer, ForeignKey("email_accounts.id", ondelete="SET NULL"))
+    user_id = Column(String(36), nullable=False, index=True)
+    lead_id = Column(Integer, ForeignKey("leads.id", ondelete="SET NULL"), index=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), index=True)
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="SET NULL"), index=True)
+    direction = Column(String(3), nullable=False)
+    message_id = Column(String(255), nullable=False)
+    thread_key = Column(String(255), index=True)
+    from_address = Column(String(254), nullable=False)
+    to_address = Column(String(254), nullable=False)
+    subject = Column(String(300))
+    body = Column(Text)
+    status = Column(String(10), nullable=False, default="sent")
+    error = Column(String(300))
+    read_at = Column(DateTime(timezone=True))
+    sent_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    created_at = _criado()
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "message_id", name="uq_email_message"),
+        CheckConstraint("direction IN ('in','out')", name="ck_email_messages_direction"),
+        CheckConstraint("status IN ('sending','sent','failed','received')",
+                        name="ck_email_messages_status"),
+    )
+
+
+class ContactConsent(Base):
+    """Aceite ou recusa por canal. Sem linha = segue a regra geral da pessoa."""
+    __tablename__ = "contact_consents"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False)
+    channel = Column(String(10), nullable=False)
+    status = Column(String(3), nullable=False)
+    source = Column(String(40), nullable=False, default="manual")
+    note = Column(String(300))
+    user_id = Column(String(36))
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("contact_id", "channel", name="uq_contact_consent_channel"),
+        CheckConstraint("channel IN ('email','whatsapp','phone','sms')",
+                        name="ck_contact_consents_channel"),
+        CheckConstraint("status IN ('in','out')", name="ck_contact_consents_status"),
+    )
+
+
+class WaTemplate(Base):
+    """Modelo oficial do WhatsApp, aprovado pela Meta para falar fora das 24 horas."""
+    __tablename__ = "wa_templates"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    user_id = Column(String(36), nullable=False)
+    name = Column(String(120), nullable=False)
+    language = Column(String(10), nullable=False, default="pt_BR")
+    category = Column(String(20), nullable=False)
+    components = Column(JSON, nullable=False, default=list)
+    status = Column(String(20), nullable=False, default="draft")
+    meta_id = Column(String(60))
+    rejected_reason = Column(String(300))
+    synced_at = Column(DateTime(timezone=True))
+    created_at = _criado()
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "user_id", "name", "language", name="uq_wa_template_name"),
+    )
+
+
+class ServiceQueue(Base):
+    """Fila de atendimento: quem recebe as conversas novas."""
+    __tablename__ = "service_queues"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    name = Column(String(80), nullable=False)
+    mode = Column(String(12), nullable=False, default="manual")
+    is_default = Column(Boolean, nullable=False, default=False, server_default=false())
+    last_user_id = Column(String(36))
+    created_at = _criado()
+
+    __table_args__ = (
+        UniqueConstraint("org_id", "name", name="uq_service_queue_name"),
+        CheckConstraint("mode IN ('manual','rotation')", name="ck_service_queues_mode"),
+    )
+
+
+class ServiceQueueMember(Base):
+    __tablename__ = "service_queue_members"
+
+    queue_id = Column(Integer, ForeignKey("service_queues.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String(36), primary_key=True)
+
+
+class Role(Base):
+    """Papel criado pela equipe. O vendedor com papel segue estas permissões."""
+    __tablename__ = "roles"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    name = Column(String(60), nullable=False)
+    permissions = Column(JSON, nullable=False, default=dict)
+    created_at = _criado()
+
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_role_name"),)
+
+
+class Team(Base):
+    """Grupo de pessoas dentro da organização."""
+    __tablename__ = "teams"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    name = Column(String(80), nullable=False)
+    created_at = _criado()
+
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_team_name"),)
+
+
+class TeamMember(Base):
+    __tablename__ = "team_members"
+
+    team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String(36), primary_key=True)
+    leader = Column(Boolean, nullable=False, default=False, server_default=false())
+
+
+activity_participants = Table(
+    "activity_participants", Base.metadata,
+    Column("activity_id", Integer, ForeignKey("activities.id", ondelete="CASCADE"),
+           primary_key=True),
+    Column("user_id", String(36), primary_key=True, index=True),
+)
+
+
+class DealFile(Base):
+    """Arquivo anexado ao negócio."""
+    __tablename__ = "deal_files"
+
+    id = Column(Integer, primary_key=True)
+    org_id = _org_fk()
+    deal_id = Column(Integer, ForeignKey("deals.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    name = Column(String(200), nullable=False)
+    mime = Column(String(120), nullable=False)
+    size = Column(Integer, nullable=False)
+    content = deferred(Column(LargeBinary, nullable=False))
+    created_at = _criado()
+
+
 #: Revisão mais recente em alembic/versions. Precisa acompanhar a última
 #: migração criada — o teste tests/test_migracoes.py falha se divergir.
-ALEMBIC_HEAD = "c7f2a9d4e618"
+ALEMBIC_HEAD = "e3b8d15f7a29"
 
 
 def _stamp_alembic_head() -> None:

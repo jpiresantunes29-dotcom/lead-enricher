@@ -27,8 +27,8 @@ from models.database import (
     AI_ACTIVE, AI_PAUSED, HUMAN_HANDOFF, STOPPED,
     AUDIT_ASSUMIDA, AUDIT_RELACIONAMENTO,
     RELATIONSHIP_CUSTOMER, RELATIONSHIP_DO_NOT_CONTACT,
-    Activity, AuditLog, Conversation, DecisionMaker, Lead, WaMessage,
-    WhatsAppConnection, conversation_tags, get_db, utcnow,
+    Activity, AuditLog, Contact, Conversation, Deal, DecisionMaker, Lead, Member,
+    ServiceQueue, WaMessage, WhatsAppConnection, conversation_tags, get_db, utcnow,
 )
 from models.schemas import (
     AgendamentoOut, AuditEntryOut, ConversationAction, ConversationCard,
@@ -36,13 +36,17 @@ from models.schemas import (
     LeadSugestao, WaMessageOut,
     WaMetrics, WaReplyRequest, WaStartRequest, WaStartResponse,
 )
+from services import filas
 from services.busca import contem
+from services.consentimentos import telefone_recusado
 from services.conversas_da_equipe import (
-    acordada, etiquetas_das, nome_de, responsavel_de, sou_responsavel, visiveis,
+    acordada, comigo, etiquetas_das, minhas_filas, nome_de, responsavel_de, visiveis,
 )
 from services.empresas import visiveis as empresas_visiveis
 from services.people import optout
-from services.wa import client, coexistencia, credenciais, gate, orchestrator, states, webhook
+from services.wa import (
+    client, coexistencia, credenciais, gate, modelos, orchestrator, states, webhook,
+)
 from services.wa.formato import corpo_da_mensagem as _corpo_da_mensagem
 from services.wa.formato import e164 as _e164
 
@@ -184,7 +188,12 @@ def _processar(db: Session, dados: dict, dono: Optional[str] = None) -> list:
     usuário, o mesmo telefone pode estar em conversa com mais de um: sem esse
     escopo, a mensagem entraria na conversa de outra pessoa.
     """
-    tocadas = {}
+    tocadas, novas = {}, []
+    if dono and any((m.get("value") or {}).get("messages")
+                    for e in dados.get("entry") or [] for m in e.get("changes") or []):
+        # Uma entrega por vez para cada dono: duas mensagens simultâneas de um
+        # contato novo abririam duas conversas e gastariam duas vezes na fila.
+        db.query(Member.user_id).filter(Member.user_id == dono).with_for_update(key_share=True).first()
     for entrada in dados.get("entry") or []:
         for mudanca in entrada.get("changes") or []:
             valor = mudanca.get("value") or {}
@@ -195,7 +204,7 @@ def _processar(db: Session, dados: dict, dono: Optional[str] = None) -> list:
                 coexistencia.processar(db, campo, valor, dono)
                 continue
             for msg in valor.get("messages") or []:
-                conversa = _guardar_recebida(db, msg, dono)
+                conversa = _guardar_recebida(db, msg, dono, novas)
                 # Só conversa com lead ganha turno: sem lead o portão recusa
                 # de qualquer jeito, e chamá-lo só produziria um handoff
                 # repetido na auditoria a cada mensagem do contato.
@@ -205,6 +214,10 @@ def _processar(db: Session, dados: dict, dono: Optional[str] = None) -> list:
                 _atualizar_status(db, status)
             if mudanca.get("field") == "account_update":
                 _avisar_qualidade(valor)
+            if campo == modelos.CAMPO_DE_SITUACAO:
+                modelos.situacao_recebida(db, valor, dono)
+    # Por último, para que a trava da fila venha sempre depois das conversas.
+    filas.distribuir_novas(db, dono, novas)
     return list(tocadas.values())
 
 
@@ -230,7 +243,8 @@ def _avisar_qualidade(valor: dict) -> None:
 
 
 def _guardar_recebida(db: Session, msg: dict,
-                      dono: Optional[str] = None) -> Optional[Conversation]:
+                      dono: Optional[str] = None,
+                      novas: Optional[list] = None) -> Optional[Conversation]:
     """Grava a mensagem. Devolve a conversa quando ela é nova; senão, None."""
     wamid = msg.get("id")
     telefone = _e164(msg.get("from"))
@@ -249,6 +263,7 @@ def _guardar_recebida(db: Session, msg: dict,
         # mostraria a um usuário o histórico do outro.
         consulta = consulta.filter(Conversation.user_id == dono)
     conversa = consulta.order_by(Conversation.updated_at.desc()).first()
+    aberta_agora = conversa is None
     if conversa is None:
         if not dono:
             # Número do ambiente, sem conta: não há em que caixa de entrada
@@ -276,6 +291,8 @@ def _guardar_recebida(db: Session, msg: dict,
         # é a última linha de defesa, e ela funcionou.
         db.rollback()
         return None
+    if aberta_agora and novas is not None:
+        novas.append(conversa.id)
     return conversa
 
 
@@ -307,7 +324,7 @@ def status_do_whatsapp(
     vejo = visiveis(db, user_id)
     conversas = (
         db.query(Conversation)
-        .filter(vejo, sou_responsavel(user_id), acordada(),
+        .filter(vejo, comigo(db, user_id), acordada(),
                 Conversation.ai_status.in_((HUMAN_HANDOFF, AI_PAUSED)))
         .all()
     )
@@ -497,6 +514,10 @@ class CartaoDaEquipe(ConversationCard):
     prioridade: bool = False
     adiada_ate: Optional[datetime] = None
     etiquetas: list[dict] = []
+    fila_id: Optional[int] = None
+    fila: Optional[str] = None
+    #: Está numa fila e ninguém assumiu.
+    na_fila: bool = False
 
 
 class DetalheDaEquipe(ConversationDetail):
@@ -506,7 +527,8 @@ class DetalheDaEquipe(ConversationDetail):
 
 
 def _card(db: Session, conversa: Conversation, user_id: str,
-          etiquetas: Optional[list] = None) -> CartaoDaEquipe:
+          etiquetas: Optional[list] = None,
+          filas_minhas: Optional[set] = None) -> CartaoDaEquipe:
     lead = (db.query(Lead).filter(Lead.id == conversa.lead_id).first()
             if conversa.lead_id is not None else None)
     # O nome da agenda do celular é o padrão; o decisor, quando há, é mais
@@ -520,14 +542,25 @@ def _card(db: Session, conversa: Conversation, user_id: str,
         )
         contato = (decisor.name if decisor else None) or contato
 
-    minha_vez = responsavel_de(conversa) == user_id
+    na_fila = filas.esperando(conversa)
+    fila = db.get(ServiceQueue, conversa.queue_id) if conversa.queue_id is not None else None
+    if na_fila and filas_minhas is None:
+        filas_minhas = _filas_minhas(db, user_id)
+    minha_vez = (responsavel_de(conversa) == user_id
+                 or (na_fila and conversa.queue_id in filas_minhas))
     aguardando = gate.aguardando_voce(conversa) and minha_vez
-    responsavel = nome_de(db, conversa.assigned_to)
+    com_colega = conversa.assigned_to and conversa.assigned_to != conversa.user_id
+    responsavel = nome_de(db, conversa.assigned_to) if com_colega else None
     selo = _selo(conversa, aguardando)
     if not minha_vez and conversa.ai_status in (HUMAN_HANDOFF, AI_PAUSED):
         selo = ConversationSeal(
             tom="assumida", rotulo="Com a equipe",
             explicacao=f"{responsavel or 'Um colega'} está atendendo esta conversa.",
+        )
+    elif na_fila and not aguardando and conversa.ai_status == HUMAN_HANDOFF:
+        selo = ConversationSeal(
+            tom="contato", rotulo="Na fila",
+            explicacao="Ninguém assumiu esta conversa ainda.",
         )
     if etiquetas is None:
         etiquetas = etiquetas_das(db, [conversa], user_id).get(conversa.id, [])
@@ -535,10 +568,13 @@ def _card(db: Session, conversa: Conversation, user_id: str,
     return CartaoDaEquipe(
         do_meu_numero=conversa.user_id == user_id,
         responsavel=responsavel,
-        para_mim=conversa.assigned_to == user_id,
+        para_mim=bool(com_colega) and conversa.assigned_to == user_id,
         prioridade=bool(conversa.priority),
         adiada_ate=adiada if adiada and adiada > utcnow() else None,
         etiquetas=etiquetas,
+        fila_id=conversa.queue_id,
+        fila=fila.name if fila else None,
+        na_fila=na_fila,
         id=conversa.id,
         lead_id=conversa.lead_id,
         company_name=(lead.company_name or lead.domain) if lead else None,
@@ -556,6 +592,11 @@ def _card(db: Session, conversa: Conversation, user_id: str,
         stage=lead.stage if lead else None,
         janela_expira_em=gate.janela_da_conversa(conversa, utcnow()),
     )
+
+
+def _filas_minhas(db: Session, user_id: str) -> set:
+    membro = db.get(Member, user_id)
+    return {i for (i,) in minhas_filas(db, membro)} if membro and membro.active else set()
 
 
 def _ficha(lead: Optional[Lead]) -> Optional[dict]:
@@ -604,7 +645,7 @@ def _minha_conversa(db: Session, conversa_id: int, user_id: str) -> Conversation
 
 
 def _conversa_visivel(db: Session, conversa_id: int, user_id: str) -> Conversation:
-    """Do dono do número ou de quem recebeu a transferência."""
+    """Do dono do número, de quem recebeu a conversa ou da fila em que ela espera."""
     conversa = (
         db.query(Conversation)
         .filter(Conversation.id == conversa_id, visiveis(db, user_id))
@@ -615,6 +656,27 @@ def _conversa_visivel(db: Session, conversa_id: int, user_id: str) -> Conversati
     return conversa
 
 
+def assumir_se_na_fila(db: Session, conversa: Conversation, user_id: str) -> None:
+    """Quem fala com o cliente assume. Grava antes do envio para não saírem duas respostas."""
+    if not filas.esperando(conversa):
+        return
+    assumiu = filas.assumir(db, conversa, user_id)
+    db.commit()
+    if not assumiu:
+        raise HTTPException(status_code=409, detail="Outra pessoa já assumiu esta conversa.")
+
+
+def _com_negocio_aberto(db: Session, user_id: str):
+    """Condição SQL: a empresa ou a pessoa da conversa tem negócio aberto na organização."""
+    membro = db.get(Member, user_id)
+    abertos = db.query(Deal.id).filter(
+        Deal.org_id == (membro.org_id if membro else None), Deal.status == "open")
+    return or_(
+        abertos.filter(Deal.lead_id == Conversation.lead_id).exists(),
+        abertos.join(Contact, Contact.id == Deal.contact_id)
+        .filter(Contact.phone_e164 == Conversation.phone_e164).exists())
+
+
 @router.get("/conversations", response_model=list[CartaoDaEquipe])
 def listar_conversas(
     de: Literal["todas", "minhas", "transferidas"] = Query("todas"),
@@ -622,12 +684,20 @@ def listar_conversas(
     adiadas: bool = Query(False),
     prioridade: bool = Query(False),
     etiqueta: Optional[int] = Query(None, ge=1),
+    fila: Optional[int] = Query(None, ge=1, le=2**31 - 1),
+    sem_responsavel: bool = Query(False),
+    janela: Optional[Literal["aberta", "fechada"]] = Query(None),
+    fecha_em: Optional[int] = Query(None, ge=1, le=24),
+    negocio: Optional[Literal["com", "sem"]] = Query(None),
     q: str = Query("", max_length=100),
-    ordem: Literal["recentes", "espera"] = Query("recentes"),
+    ordem: Literal["recentes", "espera", "prioridade"] = Query("recentes"),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Conversas que a pessoa vê. Adiadas só aparecem quando pedidas."""
+    """
+    Conversas que a pessoa vê. Adiadas só aparecem quando pedidas.
+    `sem_responsavel` são as que esperam numa fila; `fecha_em` conta em horas.
+    """
     user_id = current_user.get("sub")
     consulta = db.query(Conversation).filter(visiveis(db, user_id))
     consulta = consulta.filter(
@@ -635,7 +705,24 @@ def listar_conversas(
     if de == "minhas":
         consulta = consulta.filter(Conversation.user_id == user_id)
     elif de == "transferidas":
-        consulta = consulta.filter(Conversation.assigned_to == user_id)
+        consulta = consulta.filter(Conversation.assigned_to == user_id,
+                                   Conversation.user_id != user_id)
+    if fila:
+        consulta = consulta.filter(Conversation.queue_id == fila)
+    if sem_responsavel:
+        consulta = consulta.filter(Conversation.queue_id.isnot(None),
+                                   Conversation.assigned_to.is_(None))
+    if janela == "fechada":
+        consulta = consulta.filter(or_(Conversation.window_expires_at.is_(None),
+                                       Conversation.window_expires_at <= utcnow()))
+    elif janela == "aberta" or fecha_em:
+        consulta = consulta.filter(Conversation.window_expires_at > utcnow())
+    if fecha_em:
+        consulta = consulta.filter(
+            Conversation.window_expires_at <= utcnow() + timedelta(hours=fecha_em))
+    if negocio:
+        tem = _com_negocio_aberto(db, user_id)
+        consulta = consulta.filter(tem if negocio == "com" else ~tem)
 
     sem_resposta = and_(
         Conversation.last_inbound_at.isnot(None),
@@ -661,7 +748,9 @@ def listar_conversas(
                 db.query(DecisionMaker.id).filter(contem(DecisionMaker.name, termo))),
         ))
 
-    if ordem == "espera":
+    if ordem == "prioridade":
+        consulta = consulta.order_by(Conversation.priority.desc())
+    if ordem in ("espera", "prioridade"):
         # Quem espera há mais tempo primeiro; o que já foi respondido vai ao fim.
         consulta = consulta.order_by(
             case((sem_resposta, 0), else_=1),
@@ -672,7 +761,8 @@ def listar_conversas(
 
     conversas = consulta.limit(200).all()
     etiquetas = etiquetas_das(db, conversas, user_id)
-    return [_card(db, c, user_id, etiquetas.get(c.id, [])) for c in conversas]
+    minhas = _filas_minhas(db, user_id)
+    return [_card(db, c, user_id, etiquetas.get(c.id, []), minhas) for c in conversas]
 
 
 @router.get("/conversations/{conversa_id}", response_model=DetalheDaEquipe)
@@ -857,6 +947,8 @@ def controlar_conversa(
             status_code=409,
             detail="Vincule esta conversa a um lead antes de ligar a automação.",
         )
+    if body.acao == "assumir":
+        assumir_se_na_fila(db, conversa, user_id)
     transicao, motivo_padrao = _ACOES[body.acao]
 
     if motivo_padrao is None:
@@ -910,15 +1002,19 @@ def responder(
     if not gate._janela_aberta(conversa, utcnow()):
         raise HTTPException(
             status_code=409,
-            detail="A janela de 24 horas fechou. Só um novo convite (template) "
-                   "reabre a conversa — e ele é cobrado.",
+            detail="A janela de 24 horas fechou. Só um modelo aprovado pela Meta "
+                   "reabre a conversa, e ele é cobrado.",
         )
-    if optout.is_blocked(db, "phone", conversa.phone_e164):
+    membro = db.get(Member, user_id)
+    if (optout.is_blocked(db, "phone", conversa.phone_e164)
+            or telefone_recusado(db, membro and membro.org_id, conversa.phone_e164,
+                                 respondendo=True)):
         raise HTTPException(
             status_code=409,
             detail="Este número pediu para não receber mensagens.",
         )
 
+    assumir_se_na_fila(db, conversa, user_id)
     envio = client.send_text(conversa.phone_e164, texto, cred=cred)
     if not envio.ok:
         raise HTTPException(status_code=502, detail=f"A Meta recusou o envio ({envio.error}).")

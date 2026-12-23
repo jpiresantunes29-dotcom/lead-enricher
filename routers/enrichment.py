@@ -4,7 +4,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
-from models.database import get_db, DecisionMaker, Lead
+from models.database import get_db, DecisionMaker, Lead, Member, Profile
 from models.schemas import (
     EnrichRequest, EnrichResponse, LeadOut,
     DecisoresRequest, DecisoresResponse, DecisionMakerOut,
@@ -13,7 +13,11 @@ from models.schemas import (
 from services import enrichment_service
 from services.decision_finder import find_decision_makers
 from services.empresas import empresa_visivel, visiveis
-from services.providers import lusha, lusha_prospecting
+from services import creditos
+from services.creditos import Recusa
+from services.people import pagos
+from services.permissoes import conferir_empresa, exigir
+from services.providers import lusha_prospecting
 from middleware.auth import get_current_user
 from middleware.limites import limiter
 from routers.auth import get_or_create_profile
@@ -25,7 +29,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["enrichment"])
 
 
-@router.post("/enrich", response_model=EnrichResponse, dependencies=[Depends(membro_atual)])
+@router.post("/enrich", response_model=EnrichResponse,
+             dependencies=[Depends(exigir("companies.create"))])
 @limiter.limit("10/minute")
 def enrich(
     request: Request,
@@ -46,6 +51,8 @@ def enrich(
 
     outcome = enrichment_service.enrich_for_user(db, profile, body.domain)
 
+    if outcome.error == enrichment_service.ERRO_DE_COLEGA:
+        raise HTTPException(status_code=409, detail=outcome.message)
     if outcome.result == enrichment_service.RESULT_ERROR:
         raise HTTPException(status_code=500, detail=outcome.message)
 
@@ -76,6 +83,7 @@ def enrich_existing_lead(
     lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
+    conferir_empresa(db, user_id, lead)
 
     profile = get_or_create_profile(db, user_id, current_user.get("email"))
 
@@ -108,8 +116,7 @@ def buscar_decisores(
     lead = empresa_visivel(db, user_id, body.lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
-
-    profile = get_or_create_profile(db, user_id, current_user.get("email"))
+    conferir_empresa(db, user_id, lead)
 
     try:
         results = find_decision_makers(
@@ -141,30 +148,10 @@ def buscar_decisores(
         db.add(dm)
         saved.append(dm)
 
-    # TESTE: completa com a Lusha quem ficou sem celular, se o usuário tiver
-    # a conta conectada. Só entra aqui quem o caminho gratuito não resolveu.
-    chave_lusha = _lusha_key_utilizavel(profile)
-    if chave_lusha:
-        for dm in saved:
-            if dm.phone:
-                continue
-            achado = lusha.find_contacts(
-                full_name=dm.name,
-                domain=lead.domain or lead.raw_input_domain,
-                company_name=lead.company_name,
-                linkedin_url=dm.linkedin_url,
-                api_key=chave_lusha,
-            )
-            if achado and achado.get("phones"):
-                dm.phone = achado["phones"][0]["e164"]
-
+    # Buscar decisores é grátis: o Lusha só entra no clique em cada contato.
     db.commit()
     for dm in saved:
         db.refresh(dm)
-    db.refresh(lead)
-
-    db.commit()
-    db.refresh(lead)
 
     return DecisoresResponse(
         success=True,
@@ -209,6 +196,39 @@ def _contato_lusha_para_dm(lead_id: int, c: dict) -> DecisionMaker:
         company_industries=c.get("company_industries"),
         source="lusha",
     )
+
+
+def _pedido_do_contato(dm: DecisionMaker) -> pagos.Pedido:
+    """O mesmo contato na busca, na ficha e na extensão é uma compra só."""
+    empresa = dm.lead
+    if dm.lusha_contact_id:
+        identidade, preco = dm.lusha_contact_id, pagos.custos(dm.can_reveal)
+    else:
+        identidade, preco = pagos.identidade_do_nome(
+            dm.name, empresa.domain or empresa.raw_input_domain, empresa.company_name,
+            dm.linkedin_url), dict(pagos.PRECO)
+    descricao = " · ".join(t for t in (dm.name, empresa.company_name) if t)[:200]
+    return pagos.Pedido(identidade, dm.linkedin_url, descricao, dm.lead_id, preco)
+
+
+def _com_pagos(db: Session, user_id: str, dms: List[DecisionMaker]) -> List[DecisionMakerOut]:
+    """O telefone pago aparece só para quem pagou, até a pessoa salvar no CRM."""
+    pedidos = {dm.id: _pedido_do_contato(dm) for dm in dms if not dm.revealed}
+    meus = pagos.ja_pagos(db, user_id, list(pedidos.values())) if pedidos else {}
+    saida = []
+    for dm in dms:
+        contato = DecisionMakerOut.model_validate(dm)
+        dados = meus.get(pedidos[dm.id].id) if dm.id in pedidos else None
+        if dados:
+            contato.revealed = True
+            contato.phone = (dados["phones"][0]["e164"] if dados["phones"] else contato.phone)
+            contato.probable_emails = [
+                {"email": e["email"], "status": e.get("status", "unknown"),
+                 "confidence": e.get("confidence")} for e in dados["emails"]
+            ] or contato.probable_emails
+            contato.location = contato.location or dados.get("location")
+        saida.append(contato)
+    return saida
 
 
 @router.get("/leads/{lead_id}/contacts", response_model=ContatosResponse,
@@ -259,18 +279,18 @@ def contatos_da_empresa(
     erro_lusha: dict = {}
     resultado = None
     if chave and dominio:
-        resultado = lusha_prospecting.search_contacts(
-            chave,
-            [dominio],
-            page=page,
-            page_size=page_size,
-            job_titles=job_titles,
-            seniority_ids=seniority,
-            departments=departments,
-            countries=countries,
-            existing_data_points=data_points,
-            erro_out=erro_lusha,
-        )
+        filtros = dict(page=page, page_size=page_size, job_titles=job_titles,
+                       seniority_ids=seniority, departments=departments, countries=countries,
+                       existing_data_points=data_points)
+        try:
+            resultado, erro_lusha = creditos.busca_paga(
+                db, db.get(Member, user_id), chave, {"domain": dominio, **filtros}, page_size,
+                f"Contatos de {lead.company_name or dominio}",
+                lambda erro: lusha_prospecting.search_contacts(
+                    chave, [dominio], **filtros, erro_out=erro),
+                lead_id=lead.id)
+        except Recusa as e:
+            erro_lusha = {"status": e.status, "mensagem": e.mensagem}
 
     if resultado is not None:
         # Uma página nova substitui a anterior daquela fonte: sem isso, folhear
@@ -280,6 +300,9 @@ def contatos_da_empresa(
             DecisionMaker.lead_id == lead.id,
             DecisionMaker.source == "lusha",
             DecisionMaker.revealed.isnot(True),
+            DecisionMaker.is_primary.isnot(True),
+            DecisionMaker.lusha_contact_id.notin_(
+                [c.get("lusha_contact_id") for c in resultado["contacts"]]),
         ).delete(synchronize_session=False)
 
         ja_revelados = {
@@ -296,6 +319,8 @@ def contatos_da_empresa(
             # regravá-lo apagaria o e-mail e o telefone que o usuário já pagou.
             existente = ja_revelados.get(c.get("lusha_contact_id"))
             if existente is not None:
+                if not existente.revealed:
+                    existente.can_reveal = c.get("can_reveal")
                 salvos.append(existente)
                 continue
             dm = _contato_lusha_para_dm(lead.id, c)
@@ -314,7 +339,7 @@ def contatos_da_empresa(
             total=resultado["total"],
             page=resultado["page"],
             page_size=resultado["page_size"],
-            contatos=[DecisionMakerOut.model_validate(d) for d in salvos],
+            contatos=_com_pagos(db, user_id, salvos),
         )
 
     # ── Queda para o caminho gratuito ───────────────────────────────────────
@@ -387,136 +412,123 @@ def contatos_da_empresa(
         total=len(salvos),
         page=page,
         page_size=page_size,
-        contatos=[DecisionMakerOut.model_validate(d) for d in pagina],
+        contatos=_com_pagos(db, user_id, pagina),
         erro=aviso,
     )
 
 
-@router.post("/decision-makers/{dm_id}/reveal", response_model=RevelarResponse,
-             dependencies=[Depends(membro_atual)])
+def _contato_visivel(db: Session, user_id: str, dm_id: int) -> DecisionMaker:
+    dm = (db.query(DecisionMaker).join(Lead, DecisionMaker.lead_id == Lead.id)
+          .filter(DecisionMaker.id == dm_id, visiveis(user_id)).first())
+    if not dm:
+        raise HTTPException(status_code=404, detail="Contato não encontrado.")
+    return dm
+
+
+@router.get("/decision-makers/{dm_id}/reveal")
+def custo_da_revelacao(
+    dm_id: int,
+    db: Session = Depends(get_db),
+    membro: Member = Depends(membro_atual),
+):
+    """O que a ficha mostra antes do clique: custo, limite e o que já foi pago. Não gasta."""
+    dm = _contato_visivel(db, membro.user_id, dm_id)
+    contato = _com_pagos(db, membro.user_id, [dm])[0]
+    pedido = _pedido_do_contato(dm)
+    pago = bool(contato.revealed)
+    return {
+        "connected": bool(_lusha_key_utilizavel(db.get(Profile, membro.user_id))),
+        "credits": 0 if pago else sum(pedido.costs.values()),
+        "fields": sorted(pedido.costs),
+        # Sem o código do Lusha, a procura é pelo nome e o custo é o máximo provável.
+        "lookup": not dm.lusha_contact_id,
+        "contact": contato if pago else None,
+        "saved": bool(dm.revealed),
+        "used_month": creditos.usado_no_mes(db, membro), "limit": membro.credit_limit,
+    }
+
+
+class PedidoDeRevelacao(RevelarRequest):
+    #: Contato de fonte pública: procurar no Lusha pelo nome e pelo LinkedIn.
+    lookup: bool = False
+
+
+def _procurar_pelo_nome(db: Session, membro: Member, chave: str, dm: DecisionMaker,
+                        pedido: pagos.Pedido) -> int:
+    empresa = dm.lead
+    bloqueio = pagos.optout.filter_contacts(db, [], [], dm.linkedin_url)
+    if bloqueio["person_blocked"]:
+        raise Recusa(410, pagos.REMOVIDO)
+    achado = pagos.procurar(
+        db, membro, chave, lead_id=dm.lead_id, full_name=dm.name,
+        domain=empresa.domain or empresa.raw_input_domain, company_name=empresa.company_name,
+        linkedin_url=dm.linkedin_url)
+    if achado is None:
+        raise Recusa(404, pagos.NADA_ENCONTRADO)
+    dados = pagos.sem_bloqueados(db, {pedido.id: {
+        "name": dm.name, "title": achado.get("title") or dm.title_found,
+        "company_name": empresa.company_name, "company_domain": empresa.domain,
+        "linkedin_url": dm.linkedin_url, "emails": achado["emails"], "phones": achado["phones"],
+    }})
+    pagos.guardar(db, membro.user_id, pedido.id, dados[pedido.id], pagos.CAMPOS)
+    db.commit()
+    return achado["credits"]
+
+
+@router.post("/decision-makers/{dm_id}/reveal", response_model=RevelarResponse)
 @limiter.limit("30/minute")
 def revelar_contato(
     request: Request,
     dm_id: int,
-    body: Optional[RevelarRequest] = None,
+    body: Optional[PedidoDeRevelacao] = None,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    membro: Member = Depends(membro_atual),
 ):
     """
-    Revela e-mail e/ou telefone de UM contato. Custa crédito do usuário:
-    1 por e-mail, 5 por telefone.
-
-    Um contato por chamada, e só por clique. Revelar em lote ou "por precaução"
-    torraria o crédito de quem paga sem ele ter pedido — é a regra que mais
-    importa nesta integração.
+    Revela e-mail e/ou telefone de UM contato, com o crédito de quem clicou:
+    1 por e-mail, 5 por telefone. A trava contra cobrança dupla e o limite do
+    mês estão em services/creditos.py.
     """
-    user_id = current_user.get("sub")
-    dm = (
-        db.query(DecisionMaker)
-        .join(Lead, DecisionMaker.lead_id == Lead.id)
-        .filter(DecisionMaker.id == dm_id, visiveis(user_id))
-        # Dois cliques juntos pagariam duas vezes: o segundo espera o primeiro.
-        .with_for_update(of=DecisionMaker)
-        .first()
-    )
-    if not dm:
-        raise HTTPException(status_code=404, detail="Contato não encontrado.")
+    user_id = membro.user_id
+    dm = _contato_visivel(db, user_id, dm_id)
+    body = body or PedidoDeRevelacao()
+    pedido = _pedido_do_contato(dm)
+    campos = [c for c in body.reveal if c in pagos.CAMPOS] if body.reveal else list(pagos.CAMPOS)
+    pago = pagos.guardados(db, user_id, [pedido]).get(pedido.id)
+    procura = body.lookup and not dm.lusha_contact_id
 
-    # Já pago: devolve o que está gravado sem tocar na Lusha. Revelar duas
-    # vezes cobra duas vezes pelo mesmo dado.
-    if dm.revealed:
-        return RevelarResponse(
-            success=True,
-            message="Contato já revelado.",
-            contato=DecisionMakerOut.model_validate(dm),
-            ja_revelado=True,
-            creditos_gastos=0,
-        )
-
-    if not dm.lusha_contact_id:
+    if dm.revealed or (procura and pago):
+        return RevelarResponse(success=True, message="Contato já revelado.", ja_revelado=True,
+                               contato=_com_pagos(db, user_id, [dm])[0], creditos_gastos=0)
+    if not dm.lusha_contact_id and not procura:
         raise HTTPException(
             status_code=422,
-            detail="Este contato veio de fonte pública e não pode ser revelado pela Lusha.",
-        )
+            detail="Este contato veio de fonte pública e não pode ser revelado pela Lusha.")
+    # Pedir ao Lusha um campo que o contato não tem é erro certo.
+    if not any(c in pedido.costs for c in campos):
+        raise HTTPException(status_code=422, detail="A Lusha não tem esse dado para este contato.")
 
-    profile = get_or_create_profile(db, user_id, current_user.get("email"))
-    chave = _lusha_key_utilizavel(profile)
-    if not chave:
-        raise HTTPException(
-            status_code=422,
-            detail="Conecte sua conta Lusha em Configurações para revelar contatos.",
-        )
+    chave = _lusha_key_utilizavel(db.get(Profile, user_id))
+    try:
+        if procura:
+            if not chave:
+                raise Recusa(422, creditos.SEM_CHAVE)
+            gasto = _procurar_pelo_nome(db, membro, chave, dm, pedido)
+        else:
+            feito = pagos.revelar(db, membro, chave, [pedido], campos)
+            gasto = feito.credits
+            if pedido.id not in feito.pessoas:
+                removido = pago or not pagos.sem_bloqueados(
+                    db, {"x": {"linkedin_url": dm.linkedin_url}}) or not feito.nao_achados
+                raise Recusa(*((410, pagos.REMOVIDO) if removido else (404, pagos.NADA_ENCONTRADO)))
+    except Recusa as e:
+        raise HTTPException(status_code=e.status, detail=e.mensagem)
 
-    campos = (body.reveal if body else None) or None
-    # Pedir um campo que este contato não permite revelar é 400 na Lusha, e um
-    # 400 pode custar crédito sem devolver dado. `canReveal` é a lista do que
-    # ele aceita — filtramos por ela antes de sair da máquina.
-    permitidos = {
-        item.get("field") for item in (dm.can_reveal or [])
-        if isinstance(item, dict) and item.get("field")
-    }
-    if campos and permitidos:
-        campos = [c for c in campos if c in permitidos]
-        if not campos:
-            raise HTTPException(
-                status_code=422,
-                detail="A Lusha não tem esse dado para este contato.",
-            )
-
-    erro: dict = {}
-    resposta = lusha_prospecting.enrich_contacts(
-        chave, [dm.lusha_contact_id], reveal=campos, erro_out=erro,
-    )
-    if resposta is None:
-        # 402 e 429 pedem ações diferentes do usuário — comprar crédito ou
-        # esperar. A mensagem já vem separada do provedor.
-        raise HTTPException(
-            status_code=502,
-            detail=erro.get("mensagem") or lusha_prospecting.erro_legivel(None),
-        )
-
-    contatos = resposta.get("contacts") or []
-    if not contatos:
-        raise HTTPException(
-            status_code=404,
-            detail="A Lusha não tinha e-mail nem telefone para este contato.",
-        )
-
-    c = contatos[0]
-    emails = c.get("emails") or []
-    phones = c.get("phones") or []
-
-    if emails:
-        dm.probable_emails = [
-            {"email": e["email"], "status": e.get("status", "unknown"),
-             "confidence": e.get("confidence")}
-            for e in emails
-        ]
-    if phones:
-        dm.phone = phones[0]["e164"]
-    # Marca como revelado mesmo quando a Lusha devolveu vazio para um dos
-    # campos: o crédito já foi gasto, e um segundo clique gastaria de novo
-    # para receber o mesmo vazio.
-    dm.revealed = True
-    if c.get("location") and not dm.location:
-        dm.location = c["location"]
-
-    db.commit()
     db.refresh(dm)
-
-    custo = 0
-    for e in emails:
-        custo += lusha_prospecting.PRICING["revealEmail"]["credits"]
-    for _ in phones:
-        custo += lusha_prospecting.PRICING["revealPhone"]["credits"]
-
+    ja_revelado = bool(pago) and not gasto
     return RevelarResponse(
-        success=True,
-        message="Contato revelado.",
-        contato=DecisionMakerOut.model_validate(dm),
-        ja_revelado=False,
-        creditos_gastos=custo,
-    )
+        success=True, message="Contato já revelado." if ja_revelado else "Contato revelado.",
+        contato=_com_pagos(db, user_id, [dm])[0], ja_revelado=ja_revelado, creditos_gastos=gasto)
 
 
 @router.get("/lusha/filters")

@@ -1,4 +1,4 @@
-"""Campos personalizados de negócios e pessoas: leitura para todos, gestão para administradores."""
+"""Campos personalizados de negócios, pessoas e empresas: todos leem, quem configura o CRM muda."""
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,10 +8,12 @@ from sqlalchemy.orm import Session
 from models.database import CustomField, Member, get_db
 from routers.deals import membro_atual, travar_organizacao
 from services.campos import (
-    LIMITE_DE_CAMPOS, ErroDeCampo, campos_da_organizacao, saida_do_campo, uso_dos_campos,
+    COM_OPCOES, LIMITE_DE_CAMPOS, LIMITE_DE_OPCOES, SEPARADOR, ErroDeCampo,
+    campos_da_organizacao, saida_do_campo, uso_dos_campos,
 )
 from services.contatos import nome_comparavel
 from services.entrada import texto
+from services.permissoes import pode
 
 router = APIRouter(prefix="/api/custom-fields", tags=["custom-fields"])
 
@@ -23,10 +25,11 @@ def _sem_repeticao(opcoes: List[str]) -> List[str]:
     return opcoes
 
 
-Entidade = Literal["deal", "contact"]
-Tipo = Literal["text", "number", "money", "date", "time", "phone", "boolean", "choice"]
+Entidade = Literal["deal", "contact", "company"]
+Tipo = Literal["text", "longtext", "number", "money", "date", "time", "phone", "email", "link",
+               "boolean", "choice", "multi"]
 Nome = Annotated[str, Field(max_length=80), AfterValidator(texto)]
-Opcoes = Annotated[List[Nome], Field(max_length=100), AfterValidator(_sem_repeticao)]
+Opcoes = Annotated[List[Nome], Field(max_length=LIMITE_DE_OPCOES), AfterValidator(_sem_repeticao)]
 
 
 class FieldCreate(BaseModel):
@@ -53,7 +56,7 @@ class FieldOrder(BaseModel):
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
 def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+    if not pode(membro, "crm.manage"):
         raise HTTPException(status_code=403,
                             detail="Só um administrador pode mudar os campos personalizados.")
 
@@ -74,10 +77,12 @@ def _exigir_nome_livre(campos: List[CustomField], nome: str, menos: Optional[int
 
 
 def _opcoes(tipo: str, opcoes: List[str]) -> List[str]:
-    if tipo != "choice":
+    if tipo not in COM_OPCOES:
         return []
     if not opcoes:
         raise ErroDeCampo([("options", "escreva ao menos uma opção")])
+    if tipo == "multi" and any(SEPARADOR in o for o in opcoes):
+        raise ErroDeCampo([("options", "não use ponto e vírgula no nome de uma opção")])
     return opcoes
 
 
@@ -100,7 +105,7 @@ def listar(
     uso = uso_dos_campos(db, membro.org_id, entity, campos) if all else {}
     return {"fields": [{**saida_do_campo(c), **({"used_by": uso[c.id]} if all else {})}
                        for c in campos],
-            "limit": LIMITE_DE_CAMPOS, "can_manage": membro.role == "admin"}
+            "limit": LIMITE_DE_CAMPOS, "can_manage": pode(membro, "crm.manage")}
 
 
 @router.post("", status_code=201)

@@ -30,10 +30,11 @@ from models.schemas import (
 from routers.auth import get_or_create_profile
 from routers.deals import _exigir_ativo
 from services._utils import normalize_domain
-from services.empresas import empresa_visivel, visiveis
+from services.empresas import EMPRESA_DE_COLEGA, empresa_visivel, escondida, visiveis
 from services.orgs import membro_do_usuario
-from services.people import company_lookup, optout, repository as repo, waterfall
+from services.people import company_lookup, optout, pagos, repository as repo, waterfall
 from services.people import email_patterns as ep
+from services.permissoes import conferir, pode
 from services.people.identity import extract_title, linkedin_slug as norm_slug, parse_headline
 from services.providers import configured_providers
 
@@ -289,7 +290,7 @@ def _pagos(db: Session, user_id: str, person: Person) -> Optional[dict]:
         return guardado
     # Revelação de antes de `contacts` existir: o dado ficou na base comum.
     if not any(repo.PAGO in (caminho or []) for _, caminho in minhas):
-        return None
+        return pagos.por_linkedin(db, user_id, person.linkedin_slug)
     antigos = {
         "emails": [{"email": e.email, "status": e.status, "confidence": e.confidence}
                    for e in person.emails if e.source == repo.PAGO],
@@ -310,6 +311,8 @@ def reveal(
 ):
     user_id = current_user.get("sub")
     profile = get_or_create_profile(db, user_id)
+    membro = membro_do_usuario(db, user_id)
+    _exigir_ativo(membro)
 
     person = None
     if body.person_id:
@@ -326,9 +329,12 @@ def reveal(
     result = waterfall.reveal(
         db, person, company=company, kind=body.kind, budget_seconds=REVEAL_BUDGET_SECONDS,
         # Só chega preenchida se este usuário conectou a própria conta Lusha.
-        # A coluna decifra sozinha na leitura (SegredoCriptografado).
-        lusha_api_key=_lusha_key_utilizavel(profile),
+        # A coluna decifra sozinha na leitura (SegredoCriptografado). Quem não
+        # pode gastar créditos segue só com o caminho gratuito.
+        lusha_api_key=(_lusha_key_utilizavel(profile)
+                       if pode(membro, "credits.spend") else None),
         pagos=_pagos(db, user_id, person),
+        membro=membro,
     )
 
     if result["blocked"]:
@@ -474,7 +480,9 @@ def save_to_pipeline(
     """Joga a pessoa revelada dentro da pipeline da equipe (Lead + DecisionMaker)."""
     user_id = current_user.get("sub")
     get_or_create_profile(db, user_id)
-    _exigir_ativo(membro_do_usuario(db, user_id))
+    membro = membro_do_usuario(db, user_id)
+    _exigir_ativo(membro)
+    conferir(membro, "companies.create")
 
     person = db.query(Person).filter(Person.id == body.person_id).first()
     if not person:
@@ -500,6 +508,8 @@ def save_to_pipeline(
             .order_by(Lead.created_at.desc())
             .first()
         )
+    if not lead and escondida(db, user_id, domain):
+        raise HTTPException(status_code=409, detail=EMPRESA_DE_COLEGA)
     if not lead:
         company = repo.get_company(db, domain) if domain else None
         lead = Lead(

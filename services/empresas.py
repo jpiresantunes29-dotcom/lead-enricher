@@ -2,15 +2,18 @@
 Empresas (tabela `leads`): quem vê, quem exclui e o cadastro feito à mão.
 
 A empresa é da organização; `user_id` só diz quem a cadastrou. Toda consulta de
-empresa por pessoa passa por `visiveis`: é a separação entre um cliente e outro.
+empresa por pessoa passa por `visiveis`: separa um cliente do outro e respeita o
+papel. `da_organizacao` não olha o papel e serve só para achar repetida.
 """
 from typing import Optional
 
 from sqlalchemy import and_, event, false, func, or_, select
 from sqlalchemy.engine import Row
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, object_session
 
-from models.database import HIDDEN_LEAD_STATUSES, ImportBatch, Lead, Member, Org
+from models.database import (
+    HIDDEN_LEAD_STATUSES, ImportBatch, Lead, Member, Org, lead_tags,
+)
 from services._utils import normalize_domain
 from services.contatos import nome_comparavel
 from services.importer import looks_like_domain
@@ -28,7 +31,7 @@ def _organizacao(user_id: str):
             .correlate(None).scalar_subquery())
 
 
-def visiveis(user_id: Optional[str]):
+def da_organizacao(user_id: Optional[str]):
     """
     Condição: as empresas da organização da pessoa. A que ainda não tem
     organização é só de quem a cadastrou. Desativado não vê nenhuma.
@@ -42,8 +45,38 @@ def visiveis(user_id: Optional[str]):
                and_(Lead.org_id.is_(None), Lead.user_id == user_id, ~desativado))
 
 
+def visiveis(user_id: Optional[str]):
+    """Condição: as da organização que o papel da pessoa deixa ver."""
+    if not user_id:
+        return false()
+    from services.permissoes import empresas_do_papel   # permissoes também usa este módulo
+    return and_(da_organizacao(user_id), empresas_do_papel(user_id))
+
+
+EMPRESA_DE_COLEGA = ("Esta empresa já está cadastrada com outro responsável. "
+                     "Fale com um administrador.")
+
+
+def escondida(db: Session, user_id: str, dominio: Optional[str]) -> bool:
+    """O site já está cadastrado na organização, em empresa que o papel da pessoa não mostra."""
+    if not dominio:
+        return False
+    daqui = db.query(Lead.id).filter(Lead.domain == dominio)
+    return (daqui.filter(da_organizacao(user_id)).first() is not None
+            and daqui.filter(visiveis(user_id)).first() is None)
+
+
 def empresa_visivel(db: Session, user_id: str, lead_id: Optional[int]) -> Optional[Lead]:
     return db.query(Lead).filter(Lead.id == lead_id, visiveis(user_id)).first()
+
+
+def dono():
+    """O responsável da empresa em SQL. Sem ninguém escolhido, é quem a cadastrou."""
+    return func.coalesce(Lead.owner_id, Lead.user_id)
+
+
+def dono_de(empresa: Lead) -> Optional[str]:
+    return empresa.owner_id or empresa.user_id
 
 
 def lotes_visiveis(user_id: str):
@@ -55,8 +88,9 @@ def lotes_visiveis(user_id: str):
 
 
 def pode_excluir(membro: Member, empresa: Lead) -> bool:
-    """Todos da equipe editam; excluir é de quem cadastrou ou de administrador."""
-    return membro.role == "admin" or empresa.user_id == membro.user_id
+    """Sem papel, excluir é do responsável ou de administrador; com papel, vale o que ele diz."""
+    from services.permissoes import pode_mexer
+    return pode_mexer(object_session(membro), membro, "companies.delete", dono_de(empresa))
 
 
 def tem_acesso(db: Session, user_id: str) -> bool:
@@ -83,15 +117,25 @@ def _organizacao_para_gravar(db: Session, user_id: str) -> Optional[str]:
 
 @event.listens_for(Session, "before_flush")
 def _nasce_na_organizacao(db: Session, *_) -> None:
-    """Ponto único: toda empresa nova ganha aqui a organização de quem a cadastra."""
+    """Ponto único: toda empresa nova ganha aqui a organização e o responsável."""
     por_pessoa: dict = {}
     for objeto in db.new:
-        if isinstance(objeto, Lead) and objeto.org_id is None and objeto.user_id:
+        if not isinstance(objeto, Lead) or not objeto.user_id:
+            continue
+        if objeto.owner_id is None:
+            objeto.owner_id = objeto.user_id
+        if objeto.org_id is None:
             por_pessoa.setdefault(objeto.user_id, []).append(objeto)
     for user_id, empresas in por_pessoa.items():
         org_id = _organizacao_para_gravar(db, user_id)
         for empresa in empresas:
             empresa.org_id = org_id
+
+
+@event.listens_for(Lead, "before_delete")
+def _soltar_etiquetas(_mapper, conexao, empresa: Lead) -> None:
+    # O SQLite não aplica a cascata e reaproveita o número: a próxima herdaria as etiquetas.
+    conexao.execute(lead_tags.delete().where(lead_tags.c.lead_id == empresa.id))
 
 
 def adotar_empresas(db: Session, user_id: str, org_id: str) -> None:
@@ -104,15 +148,20 @@ def levar_empresas(db: Session, user_id: str, origem_id: str, destino_id: str) -
     """
     Quem troca de equipe leva as empresas: a organização antiga fica sem ninguém
     e elas sumiriam. Quem chama já travou as duas organizações. Não commita.
+
+    Responsável e etiquetas são da organização antiga e não valem na nova.
     """
+    db.execute(lead_tags.delete().where(
+        lead_tags.c.lead_id.in_(select(Lead.id).where(Lead.org_id == origem_id))))
     db.query(Lead).filter(Lead.org_id == origem_id).update(
-        {Lead.org_id: destino_id}, synchronize_session=False)
+        {Lead.org_id: destino_id, Lead.owner_id: user_id}, synchronize_session=False)
     adotar_empresas(db, user_id, destino_id)
 
 
 def quantas_visiveis(db: Session, user_id: str) -> int:
+    """Quantas `levar_empresas` leva: todas, também as que o papel esconde."""
     return db.query(func.count(Lead.id)).filter(
-        visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES)).scalar()
+        da_organizacao(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES)).scalar()
 
 
 # ── Cadastro à mão ───────────────────────────────────────────────────────────
@@ -124,9 +173,12 @@ def validar_site(valor: str) -> str:
 
 
 def empresa_parecida(db: Session, user_id: str, nome: str, dominio: Optional[str]) -> Optional[Row]:
-    """Mesmo site ou mesmo nome na equipe, sem ligar para acento e maiúscula."""
+    """
+    Mesmo site ou mesmo nome na equipe, sem ligar para acento e maiúscula. Acha
+    também a que o papel esconde: quem chama confere antes de mostrar o nome.
+    """
     linhas = (db.query(Lead.id, Lead.company_name, Lead.domain)
-              .filter(visiveis(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
+              .filter(da_organizacao(user_id), Lead.status.notin_(HIDDEN_LEAD_STATUSES))
               .order_by(Lead.id.desc()).yield_per(1000))
     alvo = nome_comparavel(nome)
     return next((e for e in linhas if (dominio and e.domain == dominio)

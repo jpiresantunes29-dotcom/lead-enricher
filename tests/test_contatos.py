@@ -212,7 +212,7 @@ def test_pessoa_no_negocio(como, db):
     ana = como(ANA)
     pessoa = _criar(ana, email="carla@acme.com.br", phone="11988887777")
     resumo = {"id": pessoa["id"], "name": "Carla Souza", "email": "carla@acme.com.br",
-              "phone": "+5511988887777", "whatsapp": None}
+              "phone": "+5511988887777", "whatsapp": None, "hidden": False}
     negocio = ana.post("/api/deals", json={"title": "Site", "contact_id": pessoa["id"]}).json()
     assert negocio["contact"] == resumo
     url = f"/api/deals/{negocio['id']}"

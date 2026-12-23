@@ -21,3 +21,5 @@ slowapi>=0.1.9
 python-multipart>=0.0.9
 # Avisos no computador da pessoa (Web Push).
 pywebpush>=2.0.0
+# Busca na base de empresas do Brasil (services/base_empresas.py).
+duckdb==2.0.1

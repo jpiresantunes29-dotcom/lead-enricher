@@ -14,7 +14,8 @@ from services.activity_rules import PIPELINE_STAGES
 from services.cadence import CADENCES
 from services.tier_classifier import apply_tier
 from services.phone_normalizer import normalize_input
-from services.empresas import empresa_visivel, pode_excluir, visiveis
+from services.empresas import empresa_visivel, visiveis
+from services.permissoes import conferir_empresa
 from services.whatsapp_decisor import marcar_telefone_geral
 from middleware.auth import get_current_user
 from routers.deals import membro_atual
@@ -27,6 +28,12 @@ def _get_user_lead(db: Session, lead_id: int, user_id: str) -> Lead:
     lead = empresa_visivel(db, user_id, lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead não encontrado.")
+    return lead
+
+
+def _para_editar(db: Session, lead_id: int, current_user: dict) -> Lead:
+    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    conferir_empresa(db, current_user.get("sub"), lead)
     return lead
 
 
@@ -111,9 +118,7 @@ def delete_lead(
     membro: Member = Depends(membro_atual),
 ):
     lead = _get_user_lead(db, lead_id, membro.user_id)
-    if not pode_excluir(membro, lead):
-        raise HTTPException(status_code=403, detail=(
-            "Só quem cadastrou a empresa ou um administrador pode excluí-la."))
+    conferir_empresa(db, membro.user_id, lead, "delete")
     db.delete(lead)
     db.commit()
 
@@ -134,7 +139,7 @@ def update_lead(
     Corrige à mão o que a coleta trouxe errado: telefone, porte e "já é
     cliente". Os dois últimos mudam o tier, que é recalculado na hora.
     """
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _para_editar(db, lead_id, current_user)
     campos = body.model_fields_set & {"phone", "employees", "relationship"}
     if not campos:
         raise HTTPException(status_code=422, detail="Nada para atualizar.")
@@ -167,7 +172,7 @@ def set_tier(
     current_user: dict = Depends(get_current_user),
 ):
     """Tier escolhido pelo vendedor; `null` devolve a decisão à régua."""
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _para_editar(db, lead_id, current_user)
     lead.tier_manual = body.tier
     _retier(db, lead, current_user)
     db.commit()
@@ -185,7 +190,7 @@ def reclassificar(
     Refaz a classificação sem ir à rede. Serve para quando o mundo mudou fora
     da ficha: um colega largou o domínio, a base de clientes foi atualizada.
     """
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _para_editar(db, lead_id, current_user)
     _retier(db, lead, current_user)
     db.commit()
     db.refresh(lead)
@@ -194,7 +199,7 @@ def reclassificar(
 
 # ── Contatos do decisor ──────────────────────────────────────────────────────
 
-def _get_user_decisor(db: Session, decisor_id: int, user_id: str) -> DecisionMaker:
+def _decisor_para_editar(db: Session, decisor_id: int, user_id: str) -> DecisionMaker:
     decisor = (
         db.query(DecisionMaker)
         .join(Lead, DecisionMaker.lead_id == Lead.id)
@@ -203,6 +208,7 @@ def _get_user_decisor(db: Session, decisor_id: int, user_id: str) -> DecisionMak
     )
     if not decisor:
         raise HTTPException(status_code=404, detail="Decisor não encontrado.")
+    conferir_empresa(db, user_id, decisor.lead)
     return decisor
 
 
@@ -296,7 +302,7 @@ def create_decisor(
     current_user: dict = Depends(get_current_user),
 ):
     """Contato do decisor cadastrado à mão (telefone, e-mail, LinkedIn)."""
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _para_editar(db, lead_id, current_user)
     ja_tem_principal = any(dm.is_primary for dm in lead.decision_makers)
     decisor = DecisionMaker(lead_id=lead.id, source="manual", match_confidence="high",
                             probable_emails=[], is_primary=False)
@@ -322,7 +328,7 @@ def update_decisor(
     Corrige o contato do decisor. A coleta gratuita não entrega celular
     pessoal nem confirma e-mail — é aqui que o dado certo entra.
     """
-    decisor = _get_user_decisor(db, decisor_id, current_user.get("sub"))
+    decisor = _decisor_para_editar(db, decisor_id, current_user.get("sub"))
     if not body.model_fields_set:
         raise HTTPException(status_code=422, detail="Nada para atualizar.")
     _aplicar_contato(db, decisor, body)
@@ -337,7 +343,7 @@ def delete_decisor(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    decisor = _get_user_decisor(db, decisor_id, current_user.get("sub"))
+    decisor = _decisor_para_editar(db, decisor_id, current_user.get("sub"))
     db.delete(decisor)
     db.commit()
 
@@ -355,7 +361,7 @@ def update_stage(
             status_code=422,
             detail=f"Estágio inválido. Use: {', '.join(PIPELINE_STAGES)}.",
         )
-    lead = _get_user_lead(db, lead_id, current_user.get("sub"))
+    lead = _para_editar(db, lead_id, current_user)
     lead.stage = body.stage
     db.commit()
     db.refresh(lead)

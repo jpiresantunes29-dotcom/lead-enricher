@@ -175,8 +175,8 @@ function _tagsAdminHtml(){
   if(!_tags.length)return `${topo}<div class="panel"><div class="muted-box">${pode
     ?'Crie etiquetas para separar negócios e pessoas, como “Urgente” ou “Indicação”.':'Ainda não há etiquetas.'}</div></div>`;
   return `${topo}<div class="panel tbl-scroll" tabindex="0" role="region" aria-label="Lista de etiquetas"><table class="lead-tbl">
-    <thead><tr><th>Etiqueta</th><th class="deal-num">Negócios</th><th class="deal-num">Pessoas</th>${pode?'<th><span class="sr-only">Ações</span></th>':''}</tr></thead>
-    <tbody>${_tags.map(t=>`<tr><td>${tagChip(t)}</td><td class="deal-num">${t.deals}</td><td class="deal-num">${t.contacts}</td>
+    <thead><tr><th>Etiqueta</th><th class="deal-num">Negócios</th><th class="deal-num">Empresas</th><th class="deal-num">Pessoas</th>${pode?'<th><span class="sr-only">Ações</span></th>':''}</tr></thead>
+    <tbody>${_tags.map(t=>`<tr><td>${tagChip(t)}</td><td class="deal-num">${t.deals}</td><td class="deal-num">${t.companies}</td><td class="deal-num">${t.contacts}</td>
       ${pode?`<td><span class="deal-row-act"><button type="button" class="btn-link" aria-label="Editar ${esc(t.name)}" onclick="openTagForm(${t.id})">Editar</button>
         <button type="button" class="btn-link deal-danger" aria-label="Excluir ${esc(t.name)}" onclick="openTagDelete(${t.id})">Excluir</button></span></td>`:''}</tr>`).join('')}</tbody></table></div>`;
 }
@@ -205,7 +205,7 @@ async function openTagDelete(id){
   if(!await loadTagsAdmin(true))return;
   const t=_tags.find(x=>x.id===id);
   if(!t){_tagsAviso('Esta etiqueta já foi excluída.');return;}
-  const uso=[[t.deals,'negócio','negócios'],[t.contacts,'pessoa','pessoas']].filter(([n])=>n)
+  const uso=[[t.deals,'negócio','negócios'],[t.companies,'empresa','empresas'],[t.contacts,'pessoa','pessoas']].filter(([n])=>n)
     .map(([n,um,varios])=>`${n} ${n===1?um:varios}`).join(' e ');
   dealDialog({
     titulo:'Excluir esta etiqueta?',acao:'Excluir',perigo:true,

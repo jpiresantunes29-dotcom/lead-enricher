@@ -7,7 +7,10 @@ from middleware.limites import limiter
 from models.database import HIDDEN_LEAD_STATUSES, Lead, Member, get_db
 from routers.deals import membro_atual, travar_organizacao
 from services import cnpj as cartoes
-from services.empresas import empresa_parecida, empresa_visivel, nova_empresa, visiveis
+from services.empresas import (
+    EMPRESA_DE_COLEGA, da_organizacao, empresa_parecida, empresa_visivel, nova_empresa,
+)
+from services.permissoes import condicao_de_empresas, conferir_empresa, exigir
 from services.providers.cnpj_receita import CnpjIndisponivel, CnpjNaoEncontrado
 
 router = APIRouter(prefix="/api/cnpj", tags=["cnpj"])
@@ -54,6 +57,7 @@ def da_ficha(lead_id: int, db: Session = Depends(get_db),
 def ligar(request: Request, lead_id: int, body: Ligacao, db: Session = Depends(get_db),
           membro: Member = Depends(membro_atual)):
     lead = _ficha(db, membro, lead_id)
+    conferir_empresa(db, membro.user_id, lead)
     cnpj = _validar(body.cnpj)
     cartao = _consultar(db, cnpj)
     cartoes.ligar(db, lead, cnpj)
@@ -64,7 +68,7 @@ def _ja_cadastrada(db: Session, membro: Member, cartao: dict):
     ids, dominios = cartoes.fichas_do_cnpj(db, cartao["cnpj"])
     if ids or dominios:
         achada = (db.query(Lead)
-                  .filter(visiveis(membro.user_id),
+                  .filter(da_organizacao(membro.user_id),
                           Lead.id.in_(ids) | Lead.domain.in_(dominios),
                           Lead.status.notin_(HIDDEN_LEAD_STATUSES))
                   .order_by(Lead.id).all())
@@ -81,11 +85,14 @@ def _ja_cadastrada(db: Session, membro: Member, cartao: dict):
 @router.post("/{numero:path}/company", status_code=201)
 @limiter.limit(LIMITE)
 def criar_empresa(request: Request, response: Response, numero: str,
-                  db: Session = Depends(get_db), membro: Member = Depends(membro_atual)):
+                  db: Session = Depends(get_db),
+                  membro: Member = Depends(exigir("companies.create"))):
     cartao = _consultar(db, _validar(numero))
     # Depois da consulta, para não segurar a trava enquanto a Receita responde.
     travar_organizacao(db, membro)
     if existente := _ja_cadastrada(db, membro, cartao):
+        if not db.query(Lead.id).filter(Lead.id == existente, condicao_de_empresas(membro)).first():
+            raise HTTPException(status_code=409, detail=EMPRESA_DE_COLEGA)
         response.status_code = 200
         return {"id": existente, "created": False}
 

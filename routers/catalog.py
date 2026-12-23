@@ -13,6 +13,7 @@ from services.cadastros import (
 )
 from services.contatos import nome_comparavel
 from services.entrada import texto
+from services.permissoes import pode
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
@@ -37,7 +38,7 @@ class ItemOrder(BaseModel):
 
 # ── Acesso ───────────────────────────────────────────────────────────────────
 def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+    if not pode(membro, "crm.manage"):
         raise HTTPException(status_code=403, detail="Só um administrador pode mudar os cadastros.")
 
 
@@ -75,7 +76,7 @@ def listar_opcoes(kind: Tipo, db: Session = Depends(get_db),
     """Para os formulários. `free_text`: a organização ainda aceita qualquer texto."""
     return {"options": opcoes(db, membro.org_id, kind),
             "free_text": not itens(db, membro.org_id, kind),
-            "can_manage": membro.role == "admin"}
+            "can_manage": pode(membro, "crm.manage")}
 
 
 @router.get("/{kind}/items")

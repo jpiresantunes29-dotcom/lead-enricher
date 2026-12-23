@@ -19,6 +19,7 @@ from services.contatos import AVISO_BLOQUEIO, esta_bloqueado
 from services.entrada import sem_nulo, texto
 from services.equipe import membros_da_organizacao, nome_do_membro
 from services.paginas import templates
+from services.permissoes import conferir, pode
 
 router = APIRouter(tags=["lead_forms"])
 
@@ -68,7 +69,7 @@ class Lote(Aceite):
 
 # ── Acesso e saída ──────────────────────────────────────────────────────────
 def _so_admin(membro: Member) -> None:
-    if membro.role != "admin":
+    if not pode(membro, "crm.manage"):
         raise HTTPException(status_code=403,
                             detail="Só um administrador pode mudar formulários.")
 
@@ -120,7 +121,7 @@ def listar(db: Session = Depends(get_db), membro: Member = Depends(membro_atual)
     return {
         "forms": [_saida_do_formulario(f, novos.get(f.id, 0)) for f in formularios],
         "new_total": sum(novos.values()),
-        "can_manage": membro.role == "admin",
+        "can_manage": pode(membro, "crm.manage"),
         "members": [{"user_id": m.user_id, "name": nome_do_membro(m)}
                     for m in membros_da_organizacao(db, membro.org_id)],
         "stages": [{"id": e.id, "name": f"{e.funil}: {e.name}"} for e in etapas],
@@ -241,11 +242,13 @@ def _tratar(db: Session, membro: Member, envio_id: int, acao: str,
             dono_id = membro.user_id
         contato = captacao.achar_contato(db, membro.org_id, envio.data)
         if contato is None:
+            conferir(membro, "contacts.create")
             if esta_bloqueado(db, envio.data.get("email"), envio.data.get("phone")):
                 raise HTTPException(status_code=422, detail=AVISO_BLOQUEIO)
             contato = captacao.criar_contato(db, envio, dono_id)
         contato_id = contato.id
         if etapa is not None:
+            conferir(membro, "deals.create")
             negocio_id = captacao.criar_negocio(
                 db, envio, contato, etapa, dono_id, membro.user_id).id
         db.query(FormSubmission).filter(FormSubmission.id == envio.id).update(

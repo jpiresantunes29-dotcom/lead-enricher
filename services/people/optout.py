@@ -230,11 +230,13 @@ def purge(db: Session, kind: str, value: str) -> int:
             removed += db.query(PersonPhone).filter(
                 PersonPhone.person_id == person.id
             ).delete(synchronize_session=False)
-    if kind in ("email", "phone"):
+    if kind in ("email", "phone", "linkedin"):
+        # O contato pago guarda o perfil do LinkedIn dentro do próprio dado.
+        trecho = f'"linkedin_slug": "{canonical}"' if kind == "linkedin" else canonical
         removed += db.query(Reveal).filter(
-            cast(Reveal.contacts, String).contains(canonical, autoescape=True)
+            cast(Reveal.contacts, String).contains(trecho, autoescape=True)
         ).update({Reveal.contacts: null()}, synchronize_session=False)
-    elif person:
+    if kind == "linkedin" and person:
         removed += db.query(Reveal).filter(
             Reveal.person_id == person.id, Reveal.contacts.isnot(None)
         ).update({Reveal.contacts: null()}, synchronize_session=False)
@@ -269,3 +271,38 @@ def filter_contacts(db: Session, emails: List[str], phones: List[str],
         "phones": [p for p in phones if hash_value("phone", p) not in blocked],
         "person_blocked": False,
     }
+
+
+# ── Saída de uma organização só ────────────────────────────────
+def _hash_da_organizacao(org_id: str, valor: str, tipo: str) -> Optional[str]:
+    canonical = normalize(tipo, valor)
+    if not canonical:
+        return None
+    return hashlib.sha256(f"{tipo}_org:{org_id}:{canonical}".encode("utf-8")).hexdigest()
+
+
+def sair_da_organizacao(db: Session, org_id: str, valor: str, tipo: str = "email") -> None:
+    """
+    A pessoa não quer mais contato desta organização por este e-mail ou
+    telefone; as outras não são afetadas. Fica por hash para valer mesmo que o cadastro dela seja apagado e
+    criado de novo. Não commita.
+    """
+    digest = _hash_da_organizacao(org_id, valor, tipo)
+    if not digest:
+        return
+    row = db.query(OptOut).filter(OptOut.value_hash == digest).first()
+    if row is None:
+        db.add(OptOut(kind=f"{tipo}_org", value_hash=digest, status=STATUS_CONFIRMED,
+                      confirmed_at=utcnow(),
+                      source="link_do_email" if tipo == "email" else "interno"))
+    else:
+        row.confirmed_at = utcnow()
+
+
+def saiu_da_organizacao(db: Session, org_id: str, valor: str, tipo: str = "email"):
+    """Quando a pessoa saiu, ou None."""
+    digest = _hash_da_organizacao(org_id, valor, tipo)
+    quando = digest and db.query(OptOut.confirmed_at).filter(OptOut.value_hash == digest).scalar()
+    if quando and quando.tzinfo is None:
+        quando = quando.replace(tzinfo=UTC)
+    return quando or None

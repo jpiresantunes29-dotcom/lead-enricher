@@ -288,6 +288,7 @@ function openContactMapping(arquivo,previa){
       contactNextStep(()=>openContactResult(r));
     },
   });
+  contactBasisDefault();
 }
 
 function openContactResult({created,skipped,errors,company_not_found}){
@@ -340,7 +341,7 @@ function renderContact(){
   const canais=!livre?'':[
     c.phone&&`<a class="btn-outline" href="tel:${esc(c.phone)}">Ligar</a>`,
     zapDe(c)&&`<a class="btn-outline" href="${esc(zapDe(c))}" target="_blank" rel="noopener" onclick="contactZap()">WhatsApp</a>`,
-    c.email&&`<a class="btn-outline" href="mailto:${encodeURIComponent(c.email)}">E-mail</a>`,
+    c.email&&`<button type="button" class="btn-outline" onclick="openEmailComposer({contactId:${c.id}})">E-mail</button>`,
   ].filter(Boolean).join('');
   document.getElementById('contatos-body').innerHTML=`
     <a class="btn-link" href="#contatos">Voltar aos contatos</a>
@@ -361,6 +362,8 @@ function renderContact(){
         ${linha('Motivo do contato (LGPD)',CONTACT_BASIS[c.legal_basis])}
       </dl>
       ${customFieldsView(c.custom_fields)}
+      <div id="contact-consents"></div>
+      <div id="contact-emails"></div>
       <h3>Negócios</h3>
       ${c.deals.length?`<ul class="deal-events">${c.deals.map(n=>`<li><a class="btn-link" href="#negocio-${n.id}">${esc(n.title)}</a>
         <span>${dealMoney(n.value_cents)}, ${{open:'aberto',won:'ganho',lost:'perdido'}[n.status]}</span></li>`).join('')}</ul>`
@@ -369,9 +372,11 @@ function renderContact(){
         ${c.can_edit?'<button type="button" class="btn-outline" onclick="openContactForm(_contact)">Editar</button>':''}
         ${livre?'<button type="button" class="btn-outline" onclick="openContactOptOut()">Não quer mais contato</button>'
           :c.can_edit?'<button type="button" class="btn-outline" onclick="contactOptIn()">Voltar a permitir contato</button>':''}
-        ${c.can_edit?'<button type="button" class="btn-outline deal-danger" onclick="openContactDelete()">Excluir</button>':''}
+        ${c.can_delete?'<button type="button" class="btn-outline deal-danger" onclick="openContactDelete()">Excluir</button>':''}
       </div>
     </article>`;
+  renderConsents(document.getElementById('contact-consents'),c.id);
+  renderEmails(document.getElementById('contact-emails'),{contactId:c.id});
 }
 
 function openContactOptOut(){
@@ -399,6 +404,15 @@ function openContactDelete(){
 }
 
 /* ══════ CADASTRO ══════ */
+async function contactBasisDefault(){
+  const campo=document.querySelector('#deal-dialog [name=legal_basis]');
+  let mudou=false;
+  campo.addEventListener('change',()=>{mudou=true;},{once:true});
+  const r=await authFetch('/api/privacy/settings').catch(()=>null);
+  const {default_legal_basis:base}=r?.ok?await r.json():{};
+  if(base&&!mudou&&campo.isConnected)campo.value=base;
+}
+
 function openContactForm(c=null){
   const v=campo=>esc(c?.[campo]||'');
   dealDialog({
@@ -433,6 +447,7 @@ function openContactForm(c=null){
     },
   });
   loadCompanies();
+  if(!c)contactBasisDefault();
 }
 
 /* ══════ CAMPOS COMPARTILHADOS COM O NEGÓCIO ══════ */
@@ -450,60 +465,6 @@ async function loadCompanies(){
     sel.insertAdjacentHTML('beforeend',(await resp.json()).filter(l=>!tem.has(String(l.id))).map(l=>
       `<option value="${l.id}">${esc(l.company_name||l.domain)}</option>`).join(''));
   }catch(_){sel.options[0].textContent='Não foi possível listar as empresas';}
-}
-
-/* Caixa "cadastrar novo": troca o campo de escolher existente pelos de criar. */
-const newRecord=(grupo,rotulo,substitui,campos)=>`<label class="deal-check"><input type="checkbox" name="${grupo}"
-    onchange="toggleNewRecord(this,'${substitui}')">${rotulo}</label>
-  <fieldset class="new-record" hidden disabled><legend class="sr-only">${rotulo}</legend>${campos.map(([nome,texto,extra])=>
-    `<label>${texto}<input name="${grupo}.${nome}" autocomplete="off" ${extra}></label>`).join('')}</fieldset>`;
-
-function toggleNewRecord(caixa,substitui){
-  const novos=caixa.closest('div').querySelector('.new-record'),atual=caixa.form.elements[substitui];
-  novos.hidden=novos.disabled=!caixa.checked;
-  atual.disabled=caixa.checked;
-  atual.closest('label').hidden=caixa.checked;
-  if(caixa.checked)novos.querySelector('input').focus();
-}
-
-function readNewRecord(form,grupo){
-  if(!form.elements[grupo]?.checked)return null;
-  const dados={};
-  form.querySelectorAll(`[name^="${grupo}."]`).forEach(c=>{dados[c.name.split('.')[1]]=c.value.trim();});
-  if(!dados.name)throw _campoInvalido(grupo+'.name','Informe o nome.');
-  return dados;
-}
-
-const _pessoas=new Map();
-const _pessoaRotulo=c=>[c.name,c.email||contactPhone(c.phone)].filter(Boolean).join(' · ');
-
-function personField(c){
-  _pessoas.clear();
-  if(c)_pessoas.set(_pessoaRotulo(c),c.id);
-  return `<label>Pessoa (opcional)<input name="contact" list="deal-people" autocomplete="off" placeholder="Digite para buscar nos contatos"
-    value="${c?esc(_pessoaRotulo(c)):''}" oninput="searchPeople(this)"></label><datalist id="deal-people"></datalist>`;
-}
-
-let _pessoaEspera;
-function searchPeople(campo){
-  clearTimeout(_pessoaEspera);
-  const q=campo.value.trim();
-  if(!q||_pessoas.has(q))return;
-  _pessoaEspera=setTimeout(async()=>{
-    try{
-      const {contacts}=await contactApi('?per_page=20&q='+encodeURIComponent(q));
-      if(campo.value.trim()!==q)return;
-      contacts.forEach(c=>_pessoas.set(_pessoaRotulo(c),c.id));
-      document.getElementById('deal-people').innerHTML=contacts.map(c=>`<option value="${esc(_pessoaRotulo(c))}">`).join('');
-    }catch(_){/* a busca é ajuda: sem ela, o envio avisa que falta escolher */}
-  },250);
-}
-
-function chosenPerson(form){
-  const txt=form.elements.contact.value.trim();
-  if(!txt)return null;
-  if(!_pessoas.has(txt))throw _campoInvalido('contact','Escolha uma pessoa da lista ou deixe o campo vazio.');
-  return _pessoas.get(txt);
 }
 
 /* ══════ MODELO DE MENSAGEM ══════ */

@@ -10,9 +10,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from models.database import Deal, Lead, Member, Org, Product, Quote, QuoteItem, get_db, utcnow
-from routers.deals import (
-    VALOR_MAXIMO, _pode_editar, membro_atual, negocio_para_editar, travar_organizacao, utc_na_saida,
-)
+from routers.deals import VALOR_MAXIMO, membro_atual, travar_organizacao, utc_na_saida
 from services.busca import contem
 from services.contatos import opcional
 from services.entrada import sem_nulo
@@ -20,6 +18,7 @@ from services.orcamentos import (
     ITENS_MAXIMO, TOTAL_MAXIMO, aplicar_situacao, copiar_item, numero_curto, total_da_linha,
     total_dos_itens, vencido,
 )
+from services.permissoes import alcance, condicao, conferir, pode_mexer
 
 router = APIRouter(prefix="/api/quotes", tags=["quotes"])
 
@@ -76,17 +75,31 @@ class QuoteStatus(BaseModel):
 def _orcamento(db: Session, membro: Member, quote_id: int) -> Quote:
     orcamento = (db.query(Quote).join(Deal, Deal.id == Quote.deal_id)
                  .filter(Quote.id == quote_id, Quote.org_id == membro.org_id,
-                         Deal.org_id == membro.org_id).first())
+                         Deal.org_id == membro.org_id,
+                         condicao(membro, "deals.view", Deal.owner_id)).first())
     if orcamento is None:
         raise HTTPException(status_code=404, detail="Orçamento não encontrado.")
     return orcamento
+
+
+def _negocio_para_mudar(db: Session, membro: Member, deal_id: int) -> Deal:
+    negocio = (db.query(Deal)
+               .filter(Deal.id == deal_id, Deal.org_id == membro.org_id,
+                       condicao(membro, "deals.view", Deal.owner_id))
+               .with_for_update().first())
+    if negocio is None:
+        raise HTTPException(status_code=404, detail="Negócio não encontrado.")
+    conferir(membro, "deals.edit")
+    if not pode_mexer(db, membro, "deals.edit", negocio.owner_id):
+        raise HTTPException(status_code=403, detail="Só o responsável pode alterar este negócio.")
+    return negocio
 
 
 def _para_mudar(db: Session, membro: Member, quote_id: int) -> tuple[Quote, Deal]:
     """Trava organização e negócio, nesta ordem, e só então relê o orçamento."""
     travar_organizacao(db, membro)
     deal_id = _orcamento(db, membro, quote_id).deal_id
-    negocio = negocio_para_editar(db, membro.user_id, deal_id)
+    negocio = _negocio_para_mudar(db, membro, deal_id)
     db.expire_all()
     return _orcamento(db, membro, quote_id), negocio
 
@@ -146,23 +159,24 @@ def _empresa(n: Deal) -> Optional[str]:
     return (n.lead.company_name or n.lead.domain) if n.lead else None
 
 
-def _resumo(o: Quote, membro: Member) -> dict:
+def _resumo(o: Quote, pode_editar: bool) -> dict:
     n = o.deal
     return {"id": o.id, "number": o.number, "status": o.status,
             "valid_until": o.valid_until, "total_cents": o.total_cents,
             "created_at": utc_na_saida(o.created_at), "updated_at": utc_na_saida(o.updated_at),
-            "can_edit": _pode_editar(membro, n),
+            "can_edit": pode_editar,
             "deal": {"id": n.id, "title": n.title, "status": n.status,
                      "value_cents": n.value_cents, "company": _empresa(n)}}
 
 
 def _completo(db: Session, o: Quote, membro: Member) -> dict:
     contato = o.deal.contact
+    pode_editar = pode_mexer(db, membro, "deals.edit", o.deal.owner_id)
     return {
-        **_resumo(o, membro),
+        **_resumo(o, pode_editar),
         # Quem tem o link consegue aprovar: só vai para quem pode editar.
         "link_path": f"/orcamento/{o.public_token}"
-                     if o.public_token and _pode_editar(membro, o.deal) else None,
+                     if o.public_token and pode_editar else None,
         "sent_at": utc_na_saida(o.sent_at), "viewed_at": utc_na_saida(o.viewed_at),
         "answered_at": utc_na_saida(o.answered_at), "answered_by": o.answered_by,
         "answer_note": o.answer_note, "expired": vencido(o),
@@ -192,7 +206,8 @@ def listar(
 ):
     consulta = (db.query(Quote).join(Deal, Deal.id == Quote.deal_id)
                 .outerjoin(Lead, Lead.id == Deal.lead_id)
-                .filter(Quote.org_id == membro.org_id, Deal.org_id == membro.org_id))
+                .filter(Quote.org_id == membro.org_id, Deal.org_id == membro.org_id,
+                        condicao(membro, "deals.view", Deal.owner_id)))
     if status:
         consulta = consulta.filter(Quote.status == status)
     if deal_id is not None:
@@ -207,7 +222,9 @@ def listar(
     orcamentos = (consulta.options(joinedload(Quote.deal).joinedload(Deal.lead))
                   .order_by(Quote.number.desc())
                   .offset((page - 1) * per_page).limit(per_page).all())
-    return {"quotes": [_resumo(o, membro) for o in orcamentos], "total": total,
+    donos = alcance(db, membro, "deals", "edit")
+    return {"quotes": [_resumo(o, donos is None or o.deal.owner_id in donos)
+                       for o in orcamentos], "total": total,
             "page": page, "per_page": per_page}
 
 
@@ -219,9 +236,8 @@ def negocios_para_orcar(
 ):
     """Negócios abertos de qualquer funil em que a pessoa pode criar orçamento."""
     consulta = (db.query(Deal).outerjoin(Lead, Lead.id == Deal.lead_id)
-                .filter(Deal.org_id == membro.org_id, Deal.status == "open"))
-    if membro.role != "admin":
-        consulta = consulta.filter(Deal.owner_id == membro.user_id)
+                .filter(Deal.org_id == membro.org_id, Deal.status == "open",
+                        condicao(membro, "deals.edit", Deal.owner_id)))
     if termo := q.strip():
         consulta = consulta.filter(or_(*(contem(c, termo)
                                          for c in (Deal.title, Lead.company_name, Lead.domain))))
@@ -234,7 +250,7 @@ def negocios_para_orcar(
 def criar(body: QuoteCreate, db: Session = Depends(get_db),
           membro: Member = Depends(membro_atual)):
     travar_organizacao(db, membro)
-    negocio = negocio_para_editar(db, membro.user_id, body.deal_id)
+    negocio = _negocio_para_mudar(db, membro, body.deal_id)
     orcamento = Quote(
         org_id=membro.org_id, deal=negocio, status="draft", valid_until=body.valid_until,
         notes=body.notes, items=_montar_itens(db, membro, body.items))

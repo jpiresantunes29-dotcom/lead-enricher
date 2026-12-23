@@ -18,6 +18,7 @@ from models.database import CRMConnection, ImportBatch, Lead, Member, get_db
 from routers.deals import membro_atual
 from services import consulta_crm, crypto
 from services.crm import leitura
+from services.empresas import empresa_visivel
 from services.equipe import membros_da_organizacao, nome_do_membro
 from services.importer import SpreadsheetError, _cell_text, _normalize_header, _read_sheets
 
@@ -33,15 +34,10 @@ Provedor = Literal["hubspot", "pipedrive", "dynamics"]
 
 # ── Ficha ────────────────────────────────────────────────────────────────────
 def _lead_da_equipe(db: Session, membro: Member, lead_id: int) -> Lead:
-    lead = db.get(Lead, lead_id) if 0 < lead_id < 2 ** 31 else None
-    if lead is not None:
-        if lead.org_id == membro.org_id:
-            return lead
-        if lead.org_id is None and lead.user_id:
-            dono = db.get(Member, lead.user_id)
-            if lead.user_id == membro.user_id or (dono and dono.org_id == membro.org_id):
-                return lead
-    raise HTTPException(status_code=404, detail="Empresa não encontrada.")
+    lead = empresa_visivel(db, membro.user_id, lead_id) if 0 < lead_id < 2 ** 31 else None
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Empresa não encontrada.")
+    return lead
 
 
 @router.get("/leads/{lead_id}")

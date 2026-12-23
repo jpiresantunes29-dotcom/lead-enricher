@@ -386,7 +386,7 @@ async function signOut(){
 function closeIfBackdrop(e,id){if(e.target===document.getElementById(id)){document.getElementById(id).classList.remove('open');if(id==='auth-modal')Conta.fechou();}}
 
 /* ══════ ROUTER (views por hash) ══════ */
-const ROUTES=['','inicio','empresas','relatorios','produtos','orcamentos','agendamento','captacao','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
+const ROUTES=['','inicio','encontrar','empresas','relatorios','produtos','orcamentos','agendamento','captacao','lote','import','sheet','dashboard','pipeline','negocios','contatos','agenda','followups','conversas','chat','history','settings'];
 
 /* Endereços antigos continuam levando à tela que ficou com a função. */
 const ROTA_NOVA={simulador:'conversas',history:'empresas',pipeline:'empresas',agenda:'followups'};
@@ -402,6 +402,10 @@ function nav(route){
 
 /* Cada view se apresenta na topbar: o que é a tela e para que serve. */
 const VIEW_META={
+  encontrar:{
+    title:'Encontrar clientes',
+    sub:'Empresas de todo o Brasil para começar uma conversa.',
+  },
   convite:{
     title:'Convite',
     sub:'Entrar em uma equipe.',
@@ -566,6 +570,7 @@ function applyRoute(troca){
   else if(h==='followups'&&typeof loadActivities==='function')loadActivities();
   else if(h==='conversas')loadConversas();
   else if(h==='chat')loadChat();
+  else if(h==='encontrar')loadEncontrar(document.getElementById('encontrar-body'));
   else if(h==='empresas'&&typeof loadCompanyList==='function')loadCompanyList(document.getElementById('empresas-body'));
   else if(h==='settings')loadSettings();
 }
@@ -1934,7 +1939,7 @@ function bolhasDeMensagens(mensagens,opts){
     const seguida=autor===autorAnterior?' seguida':'';
     autorAnterior=autor;
 
-    const corpo=m.type==='template'
+    const corpo=m.type==='template'&&(!m.body||m.body.startsWith('[template:'))
       ? `<span class="cv-msg-tmpl">Convite de abertura enviado${m.template_name?` (template ${esc(m.template_name)})`:''}</span>`
       : esc(m.body||'');
     // Só a saída leva tique, e só na conversa real: mensagem que chegou já
@@ -2015,9 +2020,7 @@ function renderPainelConversa(det){
          ?'Ao responder, você assume a conversa e a IA para.'
          :'A mensagem sai pelo número do dono da conversa.'}</div>`
     : `<div class="cv-reply off">
-         ${c.janela_aberta
-           ? (c.do_meu_numero?'Nenhum WhatsApp conectado nesta conta.':'O WhatsApp do dono desta conversa não está conectado.')
-           : 'Passaram 24 h sem resposta do lead. Só um novo convite (pago) reabre a conversa.'}
+         ${closedWindowBox(c,det)}
        </div>`;
 
   // O bloco da equipe sobrevive ao redesenho: nota pela metade e campo em uso ficam.
@@ -2937,6 +2940,7 @@ function _prospCard(p){
       <button class="pr-copy" onclick="prospCopiar(this.previousElementSibling.textContent)" title="Copiar e-mail">copiar</button></div>`);
     if(!linhas.length)linhas.push('<div class="pr-row pr-vazio">Sem e-mail nem telefone.</div>');
     acao=`<div class="pr-dados">${linhas.join('')}</div>`;
+    if(p.source==='lusha')acao+=`<button type="button" class="btn-link" onclick="prospSalvar(${p.id},this)">Salvar no CRM</button>`;
   }else if(p.source==='lusha'&&p.can_reveal&&p.can_reveal.length){
     // O custo aparece ANTES do clique. Quem paga tem que saber quanto vai
     // gastar antes de gastar — 5 créditos por telefone não é detalhe.
@@ -3004,6 +3008,17 @@ function renderProspecting(){
       ${_prospRodape()}
     </div>
   </div>`;
+}
+
+async function prospSalvar(id,btn){
+  btn.disabled=true;
+  try{
+    await salvarPessoaNoCrm({dm_id:id},()=>{btn.disabled=true;btn.textContent='Salvo no CRM';if(_mcEdit===null)loadManualContacts();});
+    if(btn.textContent!=='Salvo no CRM')btn.disabled=false;
+  }catch(e){
+    btn.disabled=false;
+    if(e.message!=='not_authenticated')alert(e.message);
+  }
 }
 
 async function prospRevelar(id,btn){
@@ -3615,15 +3630,23 @@ let _setTab='conta';
 const SET_SECOES=[
   {id:'conta',      lbl:'Conta',       desc:'Perfil e sessão',       icon:IC_USER},
   {id:'integracoes',lbl:'Integrações', desc:'CRM e Lusha',           icon:IC_PLUG},
+  {id:'creditos',   lbl:'Créditos',    desc:'Consumo e limites',     icon:IC_LIST, tela:el=>loadCreditos(el)},
+  {id:'email',      lbl:'E-mail',      desc:'Sua caixa e assinatura', icon:IC_LIST, tela:el=>loadEmailAccounts(el)},
   {id:'whatsapp',   lbl:'WhatsApp',    desc:'Seu número',            icon:IC_WA},
+  {id:'wa-modelos', lbl:'Modelos do WhatsApp', desc:'Aprovados pela Meta', icon:IC_WA, tela:el=>loadWaTemplates(el)},
+  {id:'filas',      lbl:'Filas de atendimento', desc:'Quem recebe as conversas', icon:IC_TEAM, tela:el=>loadQueues(el)},
   {id:'extensao',   lbl:'Extensão',    desc:'LinkedIn no navegador', icon:IC_EXT},
   {id:'equipe',     lbl:'Equipe',      desc:'Pessoas e convites',    icon:IC_TEAM, tela:el=>renderTeamAdmin(el)},
+  {id:'papeis',     lbl:'Papéis e grupos', desc:'O que cada pessoa vê e faz', icon:IC_TEAM, tela:el=>loadRolesAndTeams(el)},
   {id:'etiquetas',  lbl:'Etiquetas',   desc:'Negócios e contatos',   icon:IC_TAG, tela:el=>renderTagsAdmin(el)},
   {id:'campos',     lbl:'Campos',      desc:'Negócios e contatos',   icon:IC_FIELDS, tela:el=>renderCustomFieldsAdmin(el)},
   {id:'cadastros',  lbl:'Cadastros',   desc:'Motivos e origens',     icon:IC_LIST, tela:el=>renderCatalogAdmin(el)},
   {id:'modelos',    lbl:'Modelos',     desc:'E-mail e WhatsApp',     icon:IC_LIST, tela:el=>renderMessageTemplates(el)},
   {id:'tarefas',    lbl:'Tarefas automáticas', desc:'Ao mudar de etapa', icon:IC_LIST, tela:el=>renderStageTasks(el)},
   {id:'avisos',     lbl:'Avisos',      desc:'O que você quer receber', icon:IC_LIST, tela:el=>renderNotificationPrefs(el)},
+  {id:'privacidade',lbl:'Privacidade', desc:'Regras da LGPD',        icon:IC_LIST, tela:el=>loadPrivacySettings(el)},
+  {id:'descadastro',lbl:'Descadastrados', desc:'Quem não quer receber', icon:IC_LIST, tela:el=>loadOptOuts(el)},
+  {id:'importacoes',lbl:'Importações', desc:'Histórico e desfazer',  icon:IC_LIST, tela:el=>loadImportHistory(el)},
   {id:'seguranca',  lbl:'Segurança',   desc:'Verificação em duas etapas', icon:IC_USER, tela:el=>renderMfa(el)},
 ];
 

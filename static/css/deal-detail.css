@@ -1,0 +1,63 @@
+/* Ficha do negócio (deals.js, deal-files.js) e ações em lote das atividades (activities.js).
+   Base em styles.css (.deal-events, .deal-actions, .deal-bar, .deal-dialog). */
+
+/* ══════ LINHA DO TEMPO ══════ */
+.deal-linha-filtros{display:flex;flex-wrap:wrap;gap:var(--space-1);margin:var(--space-2) 0 var(--space-3)}
+.deal-linha-filtros [aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-text)}
+#deal-linha>.deal-actions{justify-content:center;margin-top:var(--space-3)}
+
+/* ══════ ARQUIVOS ══════ */
+#deal-files small{font-weight:400}
+.deal-solta{
+  display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);
+  margin-top:var(--space-2);padding:var(--space-3);
+  border:1px dashed var(--border-2);border-radius:var(--radius-md);
+}
+.deal-solta.sobre{border-color:var(--accent);background:var(--accent-bg)}
+.deal-solta span{flex:1 1 200px;min-width:0}
+.deal-arquivo{position:relative;cursor:pointer}
+.deal-arquivo:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.deal-arquivo:has(input:disabled){opacity:.6;cursor:default}
+.deal-arquivo-aviso{margin-top:var(--space-2);color:var(--text-2);overflow-wrap:anywhere}
+.deal-arquivo-aviso:empty{display:none}
+
+/* ══════ EMPRESA E PESSOA NO FORMULÁRIO ══════ */
+.deal-pick{min-width:0;margin:0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md)}
+.deal-pick legend{padding:0 var(--space-1);color:var(--text-2)}
+.deal-pick [data-pick-corpo]{display:grid;gap:var(--space-2)}
+.deal-pick-atual{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.deal-pick-atual strong{min-width:0;overflow-wrap:anywhere}
+.deal-pick-lista{display:grid;gap:var(--space-1);max-height:240px;overflow-y:auto}
+.deal-pick-lista:empty{display:none}
+.deal-pick-item{
+  display:grid;width:100%;min-height:40px;align-content:center;padding:var(--space-1) var(--space-2);
+  border:1px solid transparent;border-radius:var(--radius-sm);background:none;color:var(--text);
+  font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer;
+}
+.deal-pick-item:hover{background:var(--surface-2)}
+.deal-pick-item small{color:var(--text-2)}
+.deal-pick-novo{border-color:var(--accent-border);color:var(--accent-text)}
+
+/* ══════ ATIVIDADES EM LOTE ══════ */
+.atv-lista .atv-marca{flex:0 0 auto;display:grid;place-items:center;width:24px;min-height:24px}
+.atv-lista .atv-marca input{width:18px;height:18px}
+.atv-lote{align-items:center;padding:var(--space-2) var(--space-3);border:1px solid var(--accent-border);border-radius:var(--radius);background:var(--accent-bg)}
+
+@media(max-width:640px){
+  .deal-linha-filtros .btn-outline,.atv-lote .btn-outline,.deal-solta .btn-outline{min-height:44px}
+  .deal-pick-item{min-height:44px}
+  .atv-lista.deal-events li:has(.atv-marca){display:grid;grid-template-columns:auto minmax(0,1fr)}
+  .atv-lista.deal-events li:has(.atv-marca) .deal-row-act{grid-column:1/-1}
+}
+
+.deal-muted{color:var(--text-2)}
+
+/* ══════ PARTICIPANTES ══════ */
+.atv-participantes{padding:var(--space-2) var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md)}
+.atv-participantes summary{min-height:28px;cursor:pointer;color:var(--text-2)}
+.atv-participantes [role=group]{max-height:200px;overflow-y:auto}
+.deal-composer .atv-participantes .deal-check{display:flex;align-items:center;gap:var(--space-2);min-height:32px;color:var(--text)}
+.atv-participantes .deal-check span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:640px){
+  .atv-participantes summary,.atv-participantes .deal-check{min-height:44px;align-items:center}
+}

@@ -6,9 +6,9 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from models.database import Contact, Deal, Invite, Member, Product, Quote, utcnow
+from models.database import Contact, Deal, Invite, Member, Product, Quote, Role, Team, utcnow
 from services import mailer
-from services.equipe import nome_do_membro
+from services.equipe import grupo_da_organizacao, nome_do_membro, papel_da_organizacao
 
 VALIDADE = timedelta(days=7)
 MAX_PENDENTES = 20
@@ -20,7 +20,7 @@ PAPEIS = {"admin": "administrador", "seller": "vendedor"}
 _ASSUNTO = "Convite para a equipe {org} no LeadEnricher"
 _CORPO = """Olá,
 
-{autor} convidou você para a equipe {org} no LeadEnricher, como {papel}.
+{autor} convidou você para a equipe {org} no LeadEnricher, como {papel}{grupo}.
 
 Para aceitar, abra o link e entre com este e-mail ({email}):
 
@@ -54,13 +54,26 @@ def link(base: str, codigo: str) -> str:
     return f"{base}/app#convite-{codigo}"
 
 
+# ── Papel e grupo escolhidos ─────────────────────────────────────────────────
+def escolha(db: Session, convite: Invite) -> tuple[Optional[Role], Optional[Team]]:
+    return (papel_da_organizacao(db, convite.org_id, convite.role_id) if convite.role_id else None,
+            grupo_da_organizacao(db, convite.org_id, convite.team_id) if convite.team_id else None)
+
+
+def papel_perdido(db: Session, convite: Invite) -> bool:
+    """Havia um papel e ele sumiu: entrar mesmo assim daria o acesso padrão, que é maior."""
+    return convite.role_id is not None and escolha(db, convite)[0] is None
+
+
 # ── Envio ────────────────────────────────────────────────────────────────────
-def enviar(convite: Invite, org: str, autor: str, endereco: str) -> bool:
+def enviar(convite: Invite, org: str, autor: str, endereco: str,
+           papel: Optional[Role] = None, grupo: Optional[Team] = None) -> bool:
     # Sem provedor, o mailer escreve o texto no log, e o texto leva o código.
     if not mailer.is_configured():
         return False
     return mailer.send(convite.email, _ASSUNTO.format(org=org), _CORPO.format(
-        autor=" ".join(autor.split()), org=org, papel=PAPEIS[convite.role],
+        autor=" ".join(autor.split()), org=org, papel=papel.name if papel else PAPEIS[convite.role],
+        grupo=f", no grupo {grupo.name}" if grupo else "",
         email=convite.email, link=endereco, dias=VALIDADE.days))
 
 

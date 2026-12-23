@@ -1,10 +1,11 @@
 """
-Filtro avançado de negócios e pessoas: grupos de condições ligados por E ou OU.
+Filtro avançado de negócios, pessoas e empresas: grupos de condições ligados por E ou OU.
 
 Campo, operador e valor saem de listas fechadas; nenhum texto do usuário vira
 SQL. O filtro inteiro entra na consulta como uma condição só, ligada por E à da
 organização, então um OU não consegue alcançar dados de outra.
 """
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -15,19 +16,22 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import (
-    Date, Float, String, and_, case, cast, exists, false, func, not_, or_, select, true,
+    Date, Float, Numeric, String, and_, case, cast, exists, false, func, not_, or_, select, true,
 )
 from sqlalchemy.orm import Query, Session, aliased
 
 from models.database import (
     Activity, Contact, CustomField, Deal, Lead, Member, Pipeline, SavedFilter, Stage,
-    Tag, contact_tags, deal_tags, utcnow,
+    Tag, contact_tags, deal_tags, lead_tags, utcnow,
 )
+from services.activity_rules import PROSPECTING_STAGES
 from services.busca import _TABELA, _sem_acento, contem
 from services.cadastros import opcoes
-from services.campos import campos_da_organizacao
+from services.campos import COM_OPCOES, campos_da_organizacao
+from services.empresas import dono
 from services.entrada import texto
 from services.equipe import membros_da_organizacao, nome_do_membro
+from services.permissoes import condicao
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 MAX_GRUPOS = 5
@@ -37,8 +41,8 @@ MAX_NUMERO = 10 ** 15
 #: Quem estiver usando o filtro. Faz "meus negócios" servir para a equipe toda.
 EU = "me"
 
-Entidade = Literal["deal", "contact"]
-MODELOS = {"deal": Deal, "contact": Contact}
+Entidade = Literal["deal", "contact", "company"]
+MODELOS = {"deal": Deal, "contact": Contact, "company": Lead}
 
 
 # ── Definição ────────────────────────────────────────────────────────────────
@@ -99,6 +103,8 @@ class Campo:
     sugestoes: list = field(default_factory=list)
     #: Data guardada como "AAAA-MM-DD", sem hora.
     so_dia: bool = False
+    #: Lista em JSON: "é igual a" quer dizer "tem esta opção marcada".
+    varias: bool = False
 
     @property
     def operadores(self) -> tuple:
@@ -146,6 +152,24 @@ def _tem_tarefa_aberta():
                           a.due_at.isnot(None)).correlate(Deal)
 
 
+def _tem_negocio_aberto(membro: Member):
+    n = aliased(Deal)
+    return exists().where(n.lead_id == Lead.id, n.org_id == Lead.org_id,
+                          n.status == "open",
+                          condicao(membro, "deals.view", n.owner_id)).correlate(Lead)
+
+
+def _funcionarios():
+    """A quantidade exata ou, sem ela, o começo da faixa."""
+    porte = Lead.employee_count
+    return func.coalesce(cast(porte["exact"].as_string(), Numeric),
+                         cast(porte["min"].as_string(), Numeric))
+
+
+#: Os que se comparam como outro tipo.
+_COMO_TEXTO = {"email": "text", "link": "text", "longtext": "text", "multi": "choice"}
+
+
 def _personalizado(modelo, f: CustomField) -> Campo:
     # `cast`: o SQLite devolve número e sim/não com o tipo deles, o Postgres como texto.
     valor = func.nullif(cast(modelo.custom[str(f.id)].as_string(), String), "")
@@ -158,8 +182,11 @@ def _personalizado(modelo, f: CustomField) -> Campo:
         valor = case((valor.regexp_match(r"^[0-9]{2}:[0-9]{2}"), func.substr(valor, 1, 5)))
     elif f.kind == "boolean":
         valor = valor.in_(("true", "1"))
-    lista = [_opcao(str(o), str(o)) for o in f.options or []] if f.kind == "choice" else []
-    return Campo(f"custom:{f.id}", f.label, f.kind, valor, opcoes=lista, so_dia=f.kind == "date")
+    elif f.kind == "multi":
+        valor = func.nullif(valor, "[]")
+    lista = [_opcao(str(o), str(o)) for o in f.options or []] if f.kind in COM_OPCOES else []
+    return Campo(f"custom:{f.id}", f.label, _COMO_TEXTO.get(f.kind, f.kind), valor, opcoes=lista,
+                 so_dia=f.kind == "date", varias=f.kind == "multi")
 
 
 def _opcao(valor, rotulo, **extra) -> dict:
@@ -167,6 +194,9 @@ def _opcao(valor, rotulo, **extra) -> dict:
 
 
 SITUACOES = [_opcao("open", "Aberto"), _opcao("won", "Ganho"), _opcao("lost", "Perdido")]
+TIERS = [_opcao(str(n), f"Tier {n}") for n in range(1, 5)]
+ESTAGIOS = [_opcao(s, nome) for s, nome in zip(PROSPECTING_STAGES, (
+    "Novo", "Contatado", "Reunião agendada"))]
 CONTATO = [_opcao("allowed", "Pode contatar"), _opcao("opted_out", "Não quer contato")]
 
 
@@ -210,6 +240,26 @@ def campos_da_entidade(entidade: str, membro: Member, db: Session) -> dict[str, 
             Campo("last_activity", "Última atividade", "date", _ultima_atividade()),
             Campo("open_task", "Tem tarefa aberta", "boolean", _tem_tarefa_aberta(),
                   pode_vazio=False),
+        ]
+    elif entidade == "company":
+        campos = [
+            Campo("name", "Nome", "text", func.coalesce(
+                func.nullif(Lead.company_name, ""), Lead.domain, Lead.raw_input_domain),
+                pode_vazio=False),
+            Campo("domain", "Site", "text", Lead.domain),
+            Campo("phone", "Telefone", "phone", Lead.phone),
+            Campo("sector", "Setor", "text", Lead.sector),
+            Campo("location", "Cidade", "text", Lead.location),
+            Campo("stage", "Situação", "choice", Lead.stage, opcoes=ESTAGIOS),
+            Campo("tier", "Tier", "choice", cast(Lead.tier, String), opcoes=TIERS),
+            Campo("employees", "Funcionários", "number", _funcionarios()),
+            Campo("email_provider", "E-mail da empresa", "text", Lead.mx_provider),
+            Campo("hosting", "Hospedagem", "text", Lead.hosting_provider),
+            Campo("open_deal", "Tem negócio aberto", "boolean", _tem_negocio_aberto(membro),
+                  pode_vazio=False),
+            Campo("owner", "Responsável", "choice", dono(), pode_vazio=False, opcoes=pessoas),
+            Campo("tag", "Etiqueta", "tag", lead_tags, opcoes=etiquetas),
+            Campo("created_at", "Cadastrada em", "date", Lead.created_at, pode_vazio=False),
         ]
     else:
         campos = [
@@ -357,8 +407,17 @@ def _ou_vazio(coluna, condicao):
 
 def _com_etiqueta(modelo, ligacao, *condicoes):
     t = ligacao.alias()
-    dono = t.c.deal_id if modelo is Deal else t.c.contact_id
-    return exists().where(dono == modelo.id, *(c(t) for c in condicoes)).correlate(modelo)
+    registro = t.c[{Deal: "deal_id", Contact: "contact_id", Lead: "lead_id"}[modelo]]
+    return exists().where(registro == modelo.id, *(c(t) for c in condicoes)).correlate(modelo)
+
+
+def _tem_marcada(coluna, opcao: str):
+    """
+    A opção entre aspas dentro da lista em JSON. O banco pode guardar o acento
+    como letra ou como código, conforme quem gravou.
+    """
+    formas = {json.dumps(opcao, ensure_ascii=forma) for forma in (True, False)}
+    return or_(*(coluna.contains(f, autoescape=True) for f in sorted(formas)))
 
 
 def _expressao(modelo, campo: Campo, op: str, valor):
@@ -386,6 +445,8 @@ def _expressao(modelo, campo: Campo, op: str, valor):
         for sinal in "+()-. ":
             coluna = func.replace(coluna, sinal, "")
         igual, tem = coluna.in_((valor, "55" + valor)), coluna.contains(valor)
+    elif campo.varias:
+        igual, tem = _tem_marcada(coluna, valor), None
     else:
         igual, tem = coluna == valor, None
     if op in ("eq", "contains"):
@@ -434,6 +495,39 @@ def _avaliar(entidade: str, definicao: Definicao, campos: dict, membro: Member):
                 avisos.append(aviso)
         grupos.append(juntar[grupo.match](*partes))
     return juntar[definicao.match](*grupos), avisos
+
+
+# ── Busca da base nacional ───────────────────────────────────────────────────
+MAX_CHAVES_DA_BUSCA = 40
+MAX_ITENS_DA_BUSCA = 200
+MAX_TAMANHO_DA_BUSCA = 4000
+
+
+def _valor_da_busca(valor, na_lista: bool = False) -> bool:
+    if isinstance(valor, str):
+        valor.encode()  # Meio caractere (surrogate) derrubaria o banco.
+        return "\0" not in valor
+    if isinstance(valor, list) and not na_lista:
+        return len(valor) <= MAX_ITENS_DA_BUSCA and all(_valor_da_busca(v, True) for v in valor)
+    if isinstance(valor, float):
+        return math.isfinite(valor)
+    return valor is None and not na_lista or isinstance(valor, (bool, int))
+
+
+def ler_busca(dados) -> dict:
+    """
+    Os filtros da busca de empresas: {"nome": valor simples ou lista deles}.
+    Quem entende os nomes é a busca; aqui só se garante que é pequeno e simples.
+    """
+    try:
+        if (isinstance(dados, dict) and 1 <= len(dados) <= MAX_CHAVES_DA_BUSCA
+                and all(isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", k)
+                        and _valor_da_busca(v) for k, v in dados.items())
+                and len(json.dumps(dados, ensure_ascii=False)) <= MAX_TAMANHO_DA_BUSCA):
+            return dados
+    except (UnicodeError, ValueError):
+        pass
+    raise FiltroInvalido("Não foi possível salvar esta busca. Use menos filtros e tente de novo.")
 
 
 # ── Uso ──────────────────────────────────────────────────────────────────────

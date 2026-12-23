@@ -3063,5 +3063,4 @@ button.tier-badge:focus-visible,.tf-chip:focus-visible,.np-btn:focus-visible,.ag
 }
 
 /* ══════════════ CADASTRAR JUNTO ══════════════ */
-.new-record{display:grid;gap:var(--space-3);margin:var(--space-2) 0 0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md)}
 .deal-error ul{margin:var(--space-2) 0;padding-left:var(--space-5)}
