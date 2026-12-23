@@ -695,3 +695,35 @@ def test_mesma_chave_para_outra_pessoa_nao_finge_que_enviou(como, db, servidor):
     assert _enviar(como(ANA), conta, contact_id=maria, key=chave).status_code == 201
     assert _enviar(como(ANA), conta, contact_id=joao, key=chave).status_code == 409
     assert len(servidor.enviados) == 1
+
+
+def test_emoji_partido_nao_trava_a_caixa(como, db, servidor, monkeypatch):
+    c = como(ANA)
+    conta = _conectar(c)["id"]
+    _pessoa(db)
+    _sincronizar(c, db, conta)
+    servidor.chega({"From": "maria@cliente.com.br", "Message-ID": "<a@x>"},
+                   "<p>Fechado &#55357;&#56832; e &#55357; só</p>", "text/html; charset=utf-8")
+    servidor.chega({"From": "maria@cliente.com.br", "Message-ID": "<b@x>"}, "Quero comprar")
+    _sincronizar(c, db, conta)
+    textos = [t for (t,) in db.query(EmailMessage.body).order_by(EmailMessage.id)]
+    assert textos == ["Fechado \U0001f600 e \ufffd só", "Quero comprar"]
+
+
+def test_mensagem_que_o_banco_recusa_nao_segura_as_outras(como, db, servidor, monkeypatch):
+    c = como(ANA)
+    conta = _conectar(c)["id"]
+    _pessoa(db)
+    _sincronizar(c, db, conta)
+    guardar = caixa._guardar
+
+    def recusa_a_primeira(db, conta, r, *resto):
+        if r.message_id == "<a@x>":
+            db.execute(text("INSERT INTO tabela_que_nao_existe VALUES (1)"))
+        return guardar(db, conta, r, *resto)
+
+    monkeypatch.setattr(caixa, "_guardar", recusa_a_primeira)
+    for marca in "ab":
+        servidor.chega({"From": "maria@cliente.com.br", "Message-ID": f"<{marca}@x>"}, marca)
+    _sincronizar(c, db, conta)
+    assert [t for (t,) in db.query(EmailMessage.body)] == ["b"]
